@@ -32,9 +32,25 @@ flowchart LR
 
 ---
 
+## 快速开始与本地构建（Phase 1 MVP Demo）
+
+当前仓库已完成 **Flutter 3.50+ (iOS & Android)** 初版 MVP Demo 工程落地（位于 `app/` 目录），支持**内置交互演示模式（无需 API Key 即可开箱体验）**与**真实 MiniCPM-o 5.5 (`semantic-v5`) / 云端总结大模型 API 直连**双轨运行：
+
+```bash
+# 运行代码格式检查、静态分析、全量测试，并构建 Android Release APK & AAB
+./scripts/build_local.sh --android-only
+
+# 本机安装 Xcode 后，可执行双端（Android + iOS 无签名 IPA）一键本地打包
+./scripts/build_local.sh
+```
+
+> 本地产物统一输出至 `dist/`（已忽略不入库）：`dist/android/Omni-Nook-android-release.apk`、`.aab` 及 `dist/ios/Omni-Nook-ios-unsigned.ipa`。
+
+---
+
 ## 文档导航地图
 
-当前仓库处于**产品定义与架构规划阶段**，所有设计基线收敛于 `docs/` 目录：
+所有产品与架构设计基线收敛于 `docs/` 目录：
 
 | 序号 | 文档 | 核心内容 | 主要读者 |
 | :--- | :--- | :--- | :--- |

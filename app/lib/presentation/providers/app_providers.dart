@@ -1,0 +1,922 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/bus/agent_bus.dart';
+import '../../core/notes/daily_note_generator.dart';
+import '../../core/protocol/o5_events.dart';
+import '../../core/session/demo_session_engine.dart';
+import '../../core/session/realtime_session_client.dart';
+import '../../core/session/semantic_v5_session_engine.dart';
+import '../../domain/models/app_settings.dart';
+import '../../domain/models/avatar_models.dart';
+import '../../domain/models/call_models.dart';
+import '../../duflex/camera_frame_sampler.dart';
+import '../../duflex/foreground_memory_assembler.dart';
+import '../../duflex/native_aec_bridge.dart';
+import '../../duflex/output_router.dart';
+import '../../storage/app_database.dart';
+import '../../storage/secure_config_store.dart';
+
+// ── Core Infrastructure Providers ────────────────────────────────────────────
+
+final appDatabaseProvider = Provider<AppDatabase>((Ref ref) {
+  final db = AppDatabase();
+  ref.onDispose(db.close);
+  return db;
+});
+
+final secureConfigStoreProvider = Provider<SecureConfigStore>((Ref ref) {
+  return SecureConfigStore();
+});
+
+final agentBusProvider = Provider<AgentBus>((Ref ref) {
+  final bus = AgentBus();
+  ref.onDispose(bus.dispose);
+  return bus;
+});
+
+final nativeAecBridgeProvider = Provider<NativeAecBridge>((Ref ref) {
+  final bridge = NativeAecBridge();
+  ref.onDispose(bridge.dispose);
+  return bridge;
+});
+
+final outputRouterProvider = Provider<OutputRouter>(
+  (Ref ref) => OutputRouter(),
+);
+
+final dailyNoteGeneratorProvider = Provider<DailyNoteGenerator>((Ref ref) {
+  return DailyNoteGenerator(
+    database: ref.watch(appDatabaseProvider),
+    agentBus: ref.watch(agentBusProvider),
+  );
+});
+
+final foregroundMemoryAssemblerProvider = Provider<ForegroundMemoryAssembler>((
+  Ref ref,
+) {
+  return ForegroundMemoryAssembler(database: ref.watch(appDatabaseProvider));
+});
+
+// ── Settings Controller ──────────────────────────────────────────────────────
+
+class SettingsController extends Notifier<AppSettings> {
+  @override
+  AppSettings build() {
+    Future<void>.microtask(_hydrate);
+    return const AppSettings();
+  }
+
+  Future<void> _hydrate() async {
+    final loaded = await ref.read(secureConfigStoreProvider).load();
+    state = loaded;
+  }
+
+  Future<void> updateSettings(AppSettings next) async {
+    state = next;
+    await ref.read(secureConfigStoreProvider).save(next);
+  }
+
+  Future<void> setDefaultAvatar(AvatarSkinType skin) {
+    return updateSettings(state.copyWith(defaultAvatar: skin));
+  }
+
+  Future<void> setVoicePreset(String presetId) {
+    return updateSettings(state.copyWith(voicePresetId: presetId));
+  }
+
+  Future<void> setDefaultNoteStyle(String styleId) {
+    return updateSettings(state.copyWith(defaultNoteStyleId: styleId));
+  }
+
+  Future<void> setDemoMode(bool enabled) {
+    return updateSettings(state.copyWith(demoModeEnabled: enabled));
+  }
+
+  Future<void> setShowLiveSubtitle(bool enabled) {
+    return updateSettings(state.copyWith(showLiveSubtitle: enabled));
+  }
+
+  Future<void> setDailyReminder({bool? enabled, String? time}) {
+    return updateSettings(
+      state.copyWith(
+        dailyReminderEnabled: enabled ?? state.dailyReminderEnabled,
+        dailyReminderTime: time ?? state.dailyReminderTime,
+      ),
+    );
+  }
+
+  Future<void> updateConnection(ModelConnectionConfig connection) {
+    return updateSettings(state.copyWith(connection: connection));
+  }
+}
+
+final settingsControllerProvider =
+    NotifierProvider<SettingsController, AppSettings>(SettingsController.new);
+
+// ── Stage / Full-Duplex Call Controller ──────────────────────────────────────
+
+@immutable
+class StageUiState {
+  const StageUiState({
+    this.activeAvatar = AvatarSkinType.aura,
+    this.avatarSnapshot = const AvatarRenderSnapshot(),
+    this.connectionState = CallConnectionState.idle,
+    this.isMuted = false,
+    this.isSpeakerphone = true,
+    this.audioRoute = AudioRouteKind.speaker,
+    this.aecHardwareActive = true,
+    this.isCameraEnabled = false,
+    this.isDemoCall = false,
+    this.hasUnreadNote = false,
+    this.liveSubtitle = '',
+    this.transcript = const <TranscriptEntry>[],
+    this.activeNotice,
+    this.callDurationSec = 0,
+  });
+
+  final AvatarSkinType activeAvatar;
+  final AvatarRenderSnapshot avatarSnapshot;
+  final CallConnectionState connectionState;
+  final bool isMuted;
+  final bool isSpeakerphone;
+  final AudioRouteKind audioRoute;
+  final bool aecHardwareActive;
+  final bool isCameraEnabled;
+  final bool isDemoCall;
+  final bool hasUnreadNote;
+  final String liveSubtitle;
+  final List<TranscriptEntry> transcript;
+  final StageCardNotice? activeNotice;
+  final int callDurationSec;
+
+  bool get isCallActive =>
+      connectionState == CallConnectionState.connected ||
+      connectionState == CallConnectionState.connecting ||
+      connectionState == CallConnectionState.reconnecting;
+
+  StageUiState copyWith({
+    AvatarSkinType? activeAvatar,
+    AvatarRenderSnapshot? avatarSnapshot,
+    CallConnectionState? connectionState,
+    bool? isMuted,
+    bool? isSpeakerphone,
+    AudioRouteKind? audioRoute,
+    bool? aecHardwareActive,
+    bool? isCameraEnabled,
+    bool? isDemoCall,
+    bool? hasUnreadNote,
+    String? liveSubtitle,
+    List<TranscriptEntry>? transcript,
+    StageCardNotice? activeNotice,
+    bool clearNotice = false,
+    int? callDurationSec,
+  }) {
+    return StageUiState(
+      activeAvatar: activeAvatar ?? this.activeAvatar,
+      avatarSnapshot: avatarSnapshot ?? this.avatarSnapshot,
+      connectionState: connectionState ?? this.connectionState,
+      isMuted: isMuted ?? this.isMuted,
+      isSpeakerphone: isSpeakerphone ?? this.isSpeakerphone,
+      audioRoute: audioRoute ?? this.audioRoute,
+      aecHardwareActive: aecHardwareActive ?? this.aecHardwareActive,
+      isCameraEnabled: isCameraEnabled ?? this.isCameraEnabled,
+      isDemoCall: isDemoCall ?? this.isDemoCall,
+      hasUnreadNote: hasUnreadNote ?? this.hasUnreadNote,
+      liveSubtitle: liveSubtitle ?? this.liveSubtitle,
+      transcript: transcript ?? this.transcript,
+      activeNotice: clearNotice ? null : (activeNotice ?? this.activeNotice),
+      callDurationSec: callDurationSec ?? this.callDurationSec,
+    );
+  }
+}
+
+class StageController extends Notifier<StageUiState> {
+  final Uuid _uuid = const Uuid();
+  final CameraFrameSampler _frameSampler = CameraFrameSampler();
+
+  RealtimeSessionClient? _session;
+  StreamSubscription<SessionInboundUpdate>? _sessionSub;
+  StreamSubscription<NativeAudioFrameEvent>? _audioSub;
+  StreamSubscription<BusMessage>? _busSub;
+
+  Timer? _durationTimer;
+  Timer? _cameraTickTimer;
+  Timer? _interruptPulseTimer;
+  CameraController? _cameraController;
+  List<CameraDescription> _availableCameras = const <CameraDescription>[];
+  int _selectedCameraIndex = 0;
+
+  String? _activeConversationId;
+  DateTime? _conversationStartedAt;
+  final StringBuffer _currentAiBuffer = StringBuffer();
+  final BytesBuilder _uplinkPcmBuffer = BytesBuilder(copy: false);
+  DateTime _lastBargeInAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _capturingCameraFrame = false;
+
+  CameraController? get cameraController => _cameraController;
+
+  @override
+  StageUiState build() {
+    final settings = ref.read(settingsControllerProvider);
+    ref.listen<AppSettings>(settingsControllerProvider, (prev, next) {
+      if (prev?.defaultAvatar != next.defaultAvatar && !state.isCallActive) {
+        state = state.copyWith(activeAvatar: next.defaultAvatar);
+      }
+    });
+
+    final bus = ref.read(agentBusProvider);
+    _busSub?.cancel();
+    _busSub = bus.stream.listen(_onBusMessage);
+    Future<void>.microtask(_loadRecentTranscript);
+
+    ref.onDispose(() {
+      _durationTimer?.cancel();
+      _cameraTickTimer?.cancel();
+      _interruptPulseTimer?.cancel();
+      _sessionSub?.cancel();
+      _audioSub?.cancel();
+      _busSub?.cancel();
+      _cameraController?.dispose();
+    });
+
+    return StageUiState(activeAvatar: settings.defaultAvatar);
+  }
+
+  Future<void> _loadRecentTranscript() async {
+    final db = ref.read(appDatabaseProvider);
+    final rows = await db.getRecentMessages(limit: 24);
+    if (rows.isEmpty) return;
+    state = state.copyWith(
+      transcript: rows
+          .map(
+            (m) => TranscriptEntry(
+              id: m.id,
+              role: TranscriptRole.fromWire(m.role),
+              text: m.transcript,
+              createdAt: m.createdAt,
+              hadCameraFrame: m.hadCameraFrame,
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  void _onBusMessage(BusMessage message) {
+    final router = ref.read(outputRouterProvider);
+    final card = router.mapBusMessageToCard(message);
+    if (message.topic == BusTopics.noteGenerating) {
+      state = state.copyWith(
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          isBackgroundWorking: true,
+          state: state.isCallActive
+              ? state.avatarSnapshot.state
+              : AvatarVisualState.backgroundWorking,
+        ),
+      );
+    } else if (message.topic == BusTopics.noteCompleted) {
+      state = state.copyWith(
+        hasUnreadNote: true,
+        activeNotice: card,
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          isBackgroundWorking: false,
+          state:
+              state.avatarSnapshot.state == AvatarVisualState.backgroundWorking
+              ? AvatarVisualState.idle
+              : state.avatarSnapshot.state,
+        ),
+      );
+    } else if (message.topic == BusTopics.noteFailed) {
+      state = state.copyWith(
+        activeNotice: card,
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          isBackgroundWorking: false,
+        ),
+      );
+    } else if (card != null) {
+      state = state.copyWith(activeNotice: card);
+    }
+  }
+
+  void toggleAvatarSkin() {
+    final next = state.activeAvatar == AvatarSkinType.aura
+        ? AvatarSkinType.pet
+        : AvatarSkinType.aura;
+    state = state.copyWith(activeAvatar: next);
+    ref.read(settingsControllerProvider.notifier).setDefaultAvatar(next);
+  }
+
+  void tapAvatarInteraction() {
+    state = state.copyWith(
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        tapPulseCount: state.avatarSnapshot.tapPulseCount + 1,
+      ),
+    );
+  }
+
+  void dismissNotice() {
+    state = state.copyWith(clearNotice: true);
+  }
+
+  void markNotesViewed() {
+    if (state.hasUnreadNote) {
+      state = state.copyWith(hasUnreadNote: false);
+    }
+  }
+
+  bool get needsApiKeyGuide {
+    final settings = ref.read(settingsControllerProvider);
+    return !settings.demoModeEnabled &&
+        !settings.connection.hasRealtimeCredentials;
+  }
+
+  Future<void> startCall({bool forceDemo = false}) async {
+    if (state.isCallActive) return;
+
+    final settings = ref.read(settingsControllerProvider);
+    final useDemo =
+        forceDemo ||
+        settings.demoModeEnabled ||
+        !settings.connection.hasRealtimeCredentials;
+
+    if (forceDemo && !settings.demoModeEnabled) {
+      await ref.read(settingsControllerProvider.notifier).setDemoMode(true);
+    }
+
+    // Demand-driven microphone permission (`docs/03-ui-ux-design.md` §5)
+    if (!useDemo) {
+      final granted = await _requestPermissionSafely(Permission.microphone);
+      if (!granted) {
+        state = state.copyWith(
+          activeNotice: StageCardNotice(
+            id: _uuid.v4(),
+            title: '需要麦克风权限',
+            subtitle: '请在系统设置中允许麦克风访问以开始语音通话。',
+            type: StageNoticeType.error,
+          ),
+        );
+        return;
+      }
+    } else {
+      // Best-effort mic permission in demo mode so real voice RMS can still animate!
+      await _requestPermissionSafely(Permission.microphone);
+    }
+
+    final convId = _uuid.v4();
+    final now = DateTime.now();
+    _activeConversationId = convId;
+    _conversationStartedAt = now;
+    _currentAiBuffer.clear();
+    _uplinkPcmBuffer.clear();
+
+    await ref
+        .read(appDatabaseProvider)
+        .createConversation(
+          id: convId,
+          startedAt: now,
+          avatarType: state.activeAvatar.id,
+          isDemo: useDemo,
+        );
+
+    final assembler = ref.read(foregroundMemoryAssemblerProvider);
+    final segments = await assembler.buildSystemSegments(
+      activeAvatar: state.activeAvatar,
+      settings: settings,
+    );
+    final tools = assembler.buildSessionTools();
+
+    final client = useDemo ? DemoSessionEngine() : SemanticV5SessionEngine();
+    _session = client;
+
+    await _sessionSub?.cancel();
+    _sessionSub = client.updates.listen(_handleSessionUpdate);
+
+    // Start native hardware AEC bridge (gracefully no-ops in headless tests)
+    final aecBridge = ref.read(nativeAecBridgeProvider);
+    await _audioSub?.cancel();
+    _audioSub = aecBridge.events.listen(_handleNativeAudioEvent);
+    final hardwareStarted = await aecBridge.startCallAudio(
+      sampleRate: 16000,
+      speakerphone: state.isSpeakerphone,
+    );
+
+    state = state.copyWith(
+      isDemoCall: useDemo,
+      aecHardwareActive: hardwareStarted,
+      connectionState: CallConnectionState.connecting,
+      callDurationSec: 0,
+      liveSubtitle: useDemo ? '正在接入交互演示伙伴…' : '正在连接 MiniCPM-o 5.5…',
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        state: AvatarVisualState.thinking,
+        isReconnecting: false,
+      ),
+      clearNotice: true,
+    );
+
+    _durationTimer?.cancel();
+    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (state.isCallActive) {
+        state = state.copyWith(callDurationSec: state.callDurationSec + 1);
+      }
+    });
+
+    await client.connect(
+      config: settings.connection,
+      systemSegments: segments,
+      tools: tools,
+    );
+  }
+
+  Future<void> hangUp() async {
+    _durationTimer?.cancel();
+    _durationTimer = null;
+    await _disableCameraInternal();
+
+    await ref.read(nativeAecBridgeProvider).stopCallAudio();
+    await _audioSub?.cancel();
+    _audioSub = null;
+
+    await _session?.disconnect();
+    await _sessionSub?.cancel();
+    _sessionSub = null;
+    _session = null;
+
+    if (_currentAiBuffer.isNotEmpty) {
+      await _persistTranscript(
+        TranscriptRole.assistant,
+        _currentAiBuffer.toString(),
+      );
+      _currentAiBuffer.clear();
+    }
+
+    final convId = _activeConversationId;
+    final startedAt = _conversationStartedAt;
+    if (convId != null && startedAt != null) {
+      final ended = DateTime.now();
+      await ref
+          .read(appDatabaseProvider)
+          .finishConversation(
+            id: convId,
+            endedAt: ended,
+            durationSec: ended.difference(startedAt).inSeconds,
+          );
+    }
+    _activeConversationId = null;
+    _conversationStartedAt = null;
+
+    state = state.copyWith(
+      connectionState: CallConnectionState.idle,
+      isMuted: false,
+      isDemoCall: false,
+      liveSubtitle: '',
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        state: state.avatarSnapshot.isBackgroundWorking
+            ? AvatarVisualState.backgroundWorking
+            : AvatarVisualState.idle,
+        userAudioLevel: 0.0,
+        aiAudioLevel: 0.0,
+        isReconnecting: false,
+        interruptPulse: 0.0,
+      ),
+    );
+  }
+
+  void _handleNativeAudioEvent(NativeAudioFrameEvent event) {
+    if (!state.isCallActive) return;
+
+    final userRms = state.isMuted ? 0.0 : event.userRms;
+    final speakingNow =
+        state.avatarSnapshot.state == AvatarVisualState.speaking;
+
+    // Instant client-side barge-in detection (<150ms feedback)
+    if (!state.isMuted &&
+        speakingNow &&
+        userRms > 0.34 &&
+        DateTime.now().difference(_lastBargeInAt) >
+            const Duration(milliseconds: 500)) {
+      unawaited(triggerBargeIn());
+    }
+
+    AvatarVisualState nextVisual = state.avatarSnapshot.state;
+    if (userRms > 0.14 &&
+        nextVisual != AvatarVisualState.speaking &&
+        nextVisual != AvatarVisualState.interrupted) {
+      nextVisual = AvatarVisualState.listening;
+    } else if (userRms <= 0.08 && nextVisual == AvatarVisualState.listening) {
+      nextVisual = AvatarVisualState.idle;
+    }
+
+    state = state.copyWith(
+      audioRoute: event.route ?? state.audioRoute,
+      aecHardwareActive: event.aecEnabled,
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        state: nextVisual,
+        userAudioLevel: userRms,
+        aiAudioLevel: event.aiRms > 0.01
+            ? event.aiRms
+            : state.avatarSnapshot.aiAudioLevel,
+      ),
+    );
+
+    final pcm = event.pcm16Chunk;
+    if (pcm != null && pcm.isNotEmpty) {
+      _uplinkPcmBuffer.add(pcm);
+      // Dispatch 16kHz PCM16 units (~32000 bytes = 1.0s unit aligned with semantic-v5)
+      if (_uplinkPcmBuffer.length >= 32000) {
+        final unitBytes = _uplinkPcmBuffer.takeBytes();
+        final frame = _frameSampler.consumeLatestFrame();
+        unawaited(
+          _session?.sendAudioUnit(
+            pcm16Mono16k: unitBytes,
+            jpegFrameBase64: frame,
+          ),
+        );
+      }
+    }
+  }
+
+  void _handleSessionUpdate(SessionInboundUpdate update) {
+    if (update.connectionState != null) {
+      final conn = update.connectionState!;
+      final reconnecting = conn == CallConnectionState.reconnecting;
+      state = state.copyWith(
+        connectionState: conn,
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          isReconnecting: reconnecting,
+          state:
+              conn == CallConnectionState.connected &&
+                  state.avatarSnapshot.state == AvatarVisualState.thinking
+              ? AvatarVisualState.idle
+              : state.avatarSnapshot.state,
+        ),
+        activeNotice: reconnecting && update.statusBanner != null
+            ? StageCardNotice(
+                id: _uuid.v4(),
+                title: '连接波动，正在自动重连',
+                subtitle: update.statusBanner!,
+                type: StageNoticeType.reconnecting,
+              )
+            : (conn == CallConnectionState.connected
+                  ? null
+                  : state.activeNotice),
+        clearNotice:
+            conn == CallConnectionState.connected &&
+            state.activeNotice?.type == StageNoticeType.reconnecting,
+      );
+    }
+
+    if (update.serverInterrupted) {
+      _applyInterruptVisualPulse();
+    }
+
+    if (update.userTranscript != null && update.userTranscript!.isNotEmpty) {
+      unawaited(
+        _persistTranscript(TranscriptRole.user, update.userTranscript!),
+      );
+      state = state.copyWith(
+        liveSubtitle: '我：${update.userTranscript!}',
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          state: AvatarVisualState.thinking,
+        ),
+      );
+    }
+
+    if (update.aiPcmChunk != null && update.aiPcmChunk!.isNotEmpty) {
+      unawaited(
+        ref
+            .read(nativeAecBridgeProvider)
+            .enqueuePlaybackPcm(update.aiPcmChunk!),
+      );
+    }
+
+    if (update.aiTextDelta != null && update.aiTextDelta!.isNotEmpty) {
+      _currentAiBuffer.write(update.aiTextDelta);
+      final current = _currentAiBuffer.toString();
+      state = state.copyWith(
+        liveSubtitle: current,
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          state: AvatarVisualState.speaking,
+          aiAudioLevel: update.simulatedAiLevel ?? 0.62,
+        ),
+      );
+    } else if (update.simulatedAiLevel != null) {
+      state = state.copyWith(
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          aiAudioLevel: update.simulatedAiLevel,
+        ),
+      );
+    }
+
+    if (update.aiTurnFinished) {
+      final finishedText = _currentAiBuffer.toString().trim();
+      _currentAiBuffer.clear();
+      if (finishedText.isNotEmpty) {
+        unawaited(_persistTranscript(TranscriptRole.assistant, finishedText));
+      }
+      state = state.copyWith(
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          state: AvatarVisualState.idle,
+          aiAudioLevel: 0.0,
+        ),
+      );
+    }
+
+    if (update.toolCall != null) {
+      unawaited(_handleToolCall(update.toolCall!));
+    }
+
+    if (update.errorMessage != null && update.errorMessage!.isNotEmpty) {
+      state = state.copyWith(
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '通话连接提示',
+          subtitle: update.errorMessage!,
+          type: StageNoticeType.error,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleToolCall(O5ToolCallDoneEvent toolCall) async {
+    if (toolCall.name == 'generate_daily_note') {
+      final settings = ref.read(settingsControllerProvider);
+      await _session?.sendToolResult(
+        toolCallId: toolCall.toolCallId,
+        result: '好呀，今天的小结我已经在后台替你整理起来了，写完会在顶部轻轻提醒你。',
+      );
+      unawaited(
+        ref
+            .read(dailyNoteGeneratorProvider)
+            .generateForDate(
+              dateKey: DailyNoteGenerator.todayDateKey(),
+              styleId: settings.defaultNoteStyleId,
+              avatarType: state.activeAvatar,
+              config: settings.connection,
+            ),
+      );
+    }
+  }
+
+  /// Immediate <150ms barge-in feedback: flushes native audio playback queue,
+  /// signals semantic-v5 `force_listen`, and snaps avatar to Interrupted -> Listening.
+  Future<void> triggerBargeIn() async {
+    _lastBargeInAt = DateTime.now();
+    await ref.read(nativeAecBridgeProvider).flushPlaybackBuffer();
+    await _session?.triggerBargeIn();
+
+    if (_currentAiBuffer.isNotEmpty) {
+      final partial = _currentAiBuffer.toString().trim();
+      _currentAiBuffer.clear();
+      if (partial.isNotEmpty) {
+        await _persistTranscript(TranscriptRole.assistant, '$partial（被打断）');
+      }
+    }
+
+    _applyInterruptVisualPulse();
+  }
+
+  void _applyInterruptVisualPulse() {
+    _interruptPulseTimer?.cancel();
+    state = state.copyWith(
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        state: AvatarVisualState.interrupted,
+        aiAudioLevel: 0.0,
+        interruptPulse: 1.0,
+      ),
+    );
+    _interruptPulseTimer = Timer(const Duration(milliseconds: 140), () {
+      if (state.isCallActive) {
+        state = state.copyWith(
+          avatarSnapshot: state.avatarSnapshot.copyWith(
+            state: AvatarVisualState.listening,
+            interruptPulse: 0.0,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> sendTextInput(String rawText) async {
+    final text = rawText.trim();
+    if (text.isEmpty) return;
+
+    if (!state.isCallActive) {
+      await startCall(forceDemo: needsApiKeyGuide);
+    } else if (state.avatarSnapshot.state == AvatarVisualState.speaking) {
+      await triggerBargeIn();
+    }
+
+    await _persistTranscript(TranscriptRole.user, text);
+    state = state.copyWith(
+      liveSubtitle: '我：$text',
+      avatarSnapshot: state.avatarSnapshot.copyWith(
+        state: AvatarVisualState.thinking,
+      ),
+    );
+    await _session?.sendTextMessage(text);
+  }
+
+  Future<void> toggleMute() async {
+    final next = !state.isMuted;
+    state = state.copyWith(isMuted: next);
+    await ref.read(nativeAecBridgeProvider).setMuted(next);
+  }
+
+  Future<void> toggleSpeakerphone() async {
+    final next = !state.isSpeakerphone;
+    state = state.copyWith(
+      isSpeakerphone: next,
+      audioRoute: next ? AudioRouteKind.speaker : AudioRouteKind.earpiece,
+    );
+    await ref.read(nativeAecBridgeProvider).setSpeakerphone(next);
+  }
+
+  Future<void> toggleCamera() async {
+    if (state.isCameraEnabled) {
+      await _disableCameraInternal();
+      state = state.copyWith(isCameraEnabled: false);
+      return;
+    }
+
+    final granted = await _requestPermissionSafely(Permission.camera);
+    if (!granted && !state.isDemoCall) {
+      state = state.copyWith(
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '需要摄像头权限',
+          subtitle: '请授予相机权限以便开启右上角实时视觉感知小窗。',
+          type: StageNoticeType.error,
+        ),
+      );
+      return;
+    }
+
+    state = state.copyWith(isCameraEnabled: true);
+    await _initCameraController();
+    _startDuFlexFrameSamplingLoop();
+  }
+
+  Future<void> flipCamera() async {
+    if (_availableCameras.length < 2) return;
+    _selectedCameraIndex =
+        (_selectedCameraIndex + 1) % _availableCameras.length;
+    await _initCameraController();
+  }
+
+  void requestHighDetailCameraFrame() {
+    _frameSampler.requestHighDetailFrame();
+    unawaited(_captureAndQueueFrame(forceHighDetail: true));
+  }
+
+  Future<void> _initCameraController() async {
+    try {
+      _availableCameras = await availableCameras();
+      if (_availableCameras.isEmpty) return;
+      final desc =
+          _availableCameras[_selectedCameraIndex % _availableCameras.length];
+      await _cameraController?.dispose();
+      final controller = CameraController(
+        desc,
+        ResolutionPreset.medium,
+        enableAudio: false,
+      );
+      await controller.initialize();
+      _cameraController = controller;
+      state = state.copyWith(isCameraEnabled: true);
+    } catch (_) {
+      // Simulator / headless environment uses the visual placeholder safely.
+      _cameraController = null;
+    }
+  }
+
+  void _startDuFlexFrameSamplingLoop() {
+    _cameraTickTimer?.cancel();
+    _cameraTickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (state.isCameraEnabled && state.isCallActive) {
+        unawaited(_captureAndQueueFrame());
+      }
+    });
+  }
+
+  Future<void> _captureAndQueueFrame({bool forceHighDetail = false}) async {
+    if (_capturingCameraFrame) return;
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) {
+      if (state.isDemoCall) {
+        await _session?.sendAudioUnit(
+          pcm16Mono16k: Uint8List(0),
+          jpegFrameBase64: 'demo-frame-1fps',
+        );
+      }
+      return;
+    }
+    _capturingCameraFrame = true;
+    try {
+      final file = await controller.takePicture();
+      final rawBytes = await file.readAsBytes();
+      final encoded = _frameSampler.compressAndTrack(
+        rawBytes,
+        forceHighDetail: forceHighDetail,
+      );
+      if (encoded != null && state.isDemoCall) {
+        await _session?.sendAudioUnit(
+          pcm16Mono16k: Uint8List(0),
+          jpegFrameBase64: encoded,
+        );
+      }
+    } catch (_) {
+      // Ignore single-frame capture contention.
+    } finally {
+      _capturingCameraFrame = false;
+    }
+  }
+
+  Future<void> _disableCameraInternal() async {
+    _cameraTickTimer?.cancel();
+    _cameraTickTimer = null;
+    _frameSampler.reset();
+    await _cameraController?.dispose();
+    _cameraController = null;
+  }
+
+  Future<void> _persistTranscript(TranscriptRole role, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final entry = TranscriptEntry(
+      id: _uuid.v4(),
+      role: role,
+      text: trimmed,
+      createdAt: DateTime.now(),
+      hadCameraFrame: state.isCameraEnabled,
+    );
+    state = state.copyWith(
+      transcript: <TranscriptEntry>[...state.transcript, entry],
+    );
+
+    var convId = _activeConversationId;
+    final db = ref.read(appDatabaseProvider);
+    if (convId == null) {
+      convId = _uuid.v4();
+      _activeConversationId = convId;
+      await db.createConversation(
+        id: convId,
+        startedAt: entry.createdAt,
+        avatarType: state.activeAvatar.id,
+        isDemo: state.isDemoCall,
+      );
+    }
+    await db.insertMessage(
+      id: entry.id,
+      conversationId: convId,
+      role: role.wireValue,
+      transcript: entry.text,
+      createdAt: entry.createdAt,
+      hadCameraFrame: entry.hadCameraFrame,
+    );
+  }
+
+  Future<bool> _requestPermissionSafely(Permission permission) async {
+    try {
+      final status = await permission.status;
+      if (status.isGranted || status.isLimited) return true;
+      final requested = await permission.request();
+      return requested.isGranted || requested.isLimited;
+    } catch (_) {
+      // Headless unit/widget tests do not implement permission_handler channel.
+      return true;
+    }
+  }
+}
+
+final stageControllerProvider = NotifierProvider<StageController, StageUiState>(
+  StageController.new,
+);
+
+// ── Daily Notes Streams & Queries ────────────────────────────────────────────
+
+class NoteSearchQueryNotifier extends Notifier<String> {
+  @override
+  String build() => '';
+
+  void setQuery(String value) => state = value;
+}
+
+final noteSearchQueryProvider =
+    NotifierProvider<NoteSearchQueryNotifier, String>(
+      NoteSearchQueryNotifier.new,
+    );
+
+final noteStylesStreamProvider = StreamProvider<List<NoteStyle>>((Ref ref) {
+  return ref.watch(appDatabaseProvider).watchNoteStyles();
+});
+
+final dailyNotesStreamProvider = StreamProvider<List<DailyNote>>((Ref ref) {
+  final query = ref.watch(noteSearchQueryProvider);
+  return ref.watch(appDatabaseProvider).watchAllDailyNotes(searchQuery: query);
+});
