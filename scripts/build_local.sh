@@ -12,7 +12,11 @@ DIST_DIR="${ROOT_DIR}/dist"
 # 自动加载外置盘工具链路径（若存在）
 [[ -d "/Volumes/ext/dev/flutter" ]] && export FLUTTER_ROOT="/Volumes/ext/dev/flutter"
 [[ -d "/Volumes/ext/dev/pub-cache" ]] && export PUB_CACHE="/Volumes/ext/dev/pub-cache"
-[[ -d "/Volumes/ext/dev/jdks/temurin-17/Contents/Home" ]] && export JAVA_HOME="/Volumes/ext/dev/jdks/temurin-17/Contents/Home"
+if [[ -d "/Volumes/ext/dev/jdks/temurin-21/Contents/Home" ]]; then
+  export JAVA_HOME="/Volumes/ext/dev/jdks/temurin-21/Contents/Home"
+elif [[ -d "/Volumes/ext/dev/jdks/temurin-17/Contents/Home" ]]; then
+  export JAVA_HOME="/Volumes/ext/dev/jdks/temurin-17/Contents/Home"
+fi
 [[ -d "/Volumes/ext/dev/android-sdk" ]] && export ANDROID_HOME="/Volumes/ext/dev/android-sdk"
 [[ -n "${ANDROID_HOME:-}" ]] && export ANDROID_SDK_ROOT="${ANDROID_HOME}"
 [[ -d "/Volumes/ext/dev/android-user" ]] && export ANDROID_USER_HOME="/Volumes/ext/dev/android-user"
