@@ -81,7 +81,9 @@ class _DailyNotesPageState extends ConsumerState<DailyNotesPage> {
       );
     } catch (e) {
       if (!mounted) return;
-      final msg = '$e';
+      final msg = '$e'
+          .replaceFirst(RegExp(r'^(Bad state:\s*|Exception:\s*)+'), '')
+          .trim();
       final missingKey = msg.contains('尚未配置') || msg.contains('API Key');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

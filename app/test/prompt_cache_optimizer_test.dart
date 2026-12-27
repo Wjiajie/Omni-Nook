@@ -386,5 +386,16 @@ void main() {
         expect(gate.savingsRatio, greaterThan(0));
       },
     );
+
+    test('detects short utterance inside 1s chunk via peak windowed RMS', () {
+      // 1.0s @ 16kHz PCM16 mono with only 80ms burst of speech at 0.3 amplitude.
+      final pcm = Uint8List(32000);
+      final view = ByteData.sublistView(pcm);
+      for (var i = 10000; i < 11280; i++) {
+        view.setInt16(i * 2, 10000, Endian.little);
+      }
+      final rms = AudioTrafficOptimizer.computePcm16Rms(pcm);
+      expect(rms, greaterThan(0.5));
+    });
   });
 }

@@ -282,6 +282,7 @@ class StageController extends Notifier<StageUiState> {
   DateTime _lastBargeInAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _capturingCameraFrame = false;
   bool _sessionReadyForMedia = false;
+  bool _liveSubtitleIsStatusBanner = false;
 
   CameraController? get cameraController => _cameraController;
 
@@ -438,6 +439,7 @@ class StageController extends Notifier<StageUiState> {
     _uplinkPcmBuffer.clear();
     _audioOptimizer.reset();
     _sessionReadyForMedia = false;
+    _liveSubtitleIsStatusBanner = true;
 
     state = state.copyWith(
       connectionState: CallConnectionState.connecting,
@@ -485,7 +487,20 @@ class StageController extends Notifier<StageUiState> {
         speakerphone: state.isSpeakerphone,
       );
 
-      state = state.copyWith(aecHardwareActive: hardwareStarted);
+      final audioErr = hardwareStarted
+          ? null
+          : await aecBridge.getLastAudioError();
+      state = state.copyWith(
+        aecHardwareActive: hardwareStarted,
+        activeNotice: !hardwareStarted
+            ? StageCardNotice(
+                id: _uuid.v4(),
+                title: '音频采集启动失败',
+                subtitle: audioErr ?? '请确认已授予麦克风权限并重新拨通。',
+                type: StageNoticeType.error,
+              )
+            : state.activeNotice,
+      );
 
       _durationTimer?.cancel();
       _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -520,6 +535,7 @@ class StageController extends Notifier<StageUiState> {
     _durationTimer?.cancel();
     _durationTimer = null;
     _sessionReadyForMedia = false;
+    _liveSubtitleIsStatusBanner = false;
     await _disableCameraInternal();
 
     await ref.read(nativeAecBridgeProvider).stopCallAudio();
@@ -614,24 +630,45 @@ class StageController extends Notifier<StageUiState> {
         session != null &&
         _sessionReadyForMedia) {
       _uplinkPcmBuffer.add(pcm);
-      if (_uplinkPcmBuffer.length >= session.audioUnitChunkBytes) {
-        final unitBytes = _uplinkPcmBuffer.takeBytes();
+      final chunkBytes = session.audioUnitChunkBytes;
+      if (_uplinkPcmBuffer.length >= chunkBytes) {
+        final buffered = _uplinkPcmBuffer.takeBytes();
+        var offset = 0;
         final enableSilenceGate = ref
             .read(settingsControllerProvider)
             .enableSilenceGate;
-        final shouldSend = _audioOptimizer.shouldForwardChunk(
-          enabled: enableSilenceGate && !state.isMuted,
-          pcm16Mono: unitBytes,
-          precomputedRms: userRms,
-        );
-        final frame = _frameSampler.consumeLatestFrame();
-        if (shouldSend || frame != null) {
-          unawaited(
-            session.sendAudioUnit(
-              pcm16Mono16k: shouldSend ? unitBytes : Uint8List(0),
-              jpegFrameBase64: frame,
-            ),
+        while (buffered.length - offset >= chunkBytes) {
+          final unitBytes = Uint8List.fromList(
+            buffered.sublist(offset, offset + chunkBytes),
           );
+          offset += chunkBytes;
+          // Continuous-clock providers (e.g. MiniCPM-o semantic-v5) must receive
+          // every fixed-rate unit to keep the server turn clock advancing.
+          final useSilenceGate =
+              enableSilenceGate &&
+              !state.isMuted &&
+              !session.requiresContinuousAudioClock;
+          final shouldSend = session.requiresContinuousAudioClock
+              ? !state.isMuted
+              : _audioOptimizer.shouldForwardChunk(
+                  enabled: useSilenceGate,
+                  pcm16Mono: unitBytes,
+                  precomputedRms: null,
+                );
+          final frame = _frameSampler.consumeLatestFrame();
+          if (session.requiresContinuousAudioClock ||
+              shouldSend ||
+              frame != null) {
+            unawaited(
+              session.sendAudioUnit(
+                pcm16Mono16k: shouldSend ? unitBytes : Uint8List(0),
+                jpegFrameBase64: frame,
+              ),
+            );
+          }
+        }
+        if (offset < buffered.length) {
+          _uplinkPcmBuffer.add(buffered.sublist(offset));
         }
       }
     }
@@ -656,16 +693,22 @@ class StageController extends Notifier<StageUiState> {
         unawaited(_disableCameraInternal());
         unawaited(ref.read(nativeAecBridgeProvider).stopCallAudio());
       }
+      String nextSubtitle = state.liveSubtitle;
+      if (conn == CallConnectionState.error ||
+          conn == CallConnectionState.idle) {
+        nextSubtitle = '';
+        _liveSubtitleIsStatusBanner = false;
+      } else if (update.statusBanner != null) {
+        nextSubtitle = update.statusBanner!;
+        _liveSubtitleIsStatusBanner = true;
+      } else if (conn == CallConnectionState.connected &&
+          _liveSubtitleIsStatusBanner) {
+        nextSubtitle = '';
+        _liveSubtitleIsStatusBanner = false;
+      }
       state = state.copyWith(
         connectionState: conn,
-        liveSubtitle:
-            conn == CallConnectionState.error ||
-                conn == CallConnectionState.idle
-            ? ''
-            : (conn == CallConnectionState.connected &&
-                      state.liveSubtitle.startsWith('正在连接')
-                  ? ''
-                  : (update.statusBanner ?? state.liveSubtitle)),
+        liveSubtitle: nextSubtitle,
         avatarSnapshot: state.avatarSnapshot.copyWith(
           isReconnecting: reconnecting,
           state:
@@ -703,6 +746,7 @@ class StageController extends Notifier<StageUiState> {
       unawaited(
         _persistTranscript(TranscriptRole.user, update.userTranscript!),
       );
+      _liveSubtitleIsStatusBanner = false;
       state = state.copyWith(
         liveSubtitle: '我：${update.userTranscript!}',
         avatarSnapshot: state.avatarSnapshot.copyWith(
@@ -729,6 +773,7 @@ class StageController extends Notifier<StageUiState> {
 
     if (update.aiTextDelta != null && update.aiTextDelta!.isNotEmpty) {
       _currentAiBuffer.write(update.aiTextDelta);
+      _liveSubtitleIsStatusBanner = false;
       state = state.copyWith(
         liveSubtitle: _currentAiBuffer.toString(),
         avatarSnapshot: state.avatarSnapshot.copyWith(
@@ -849,6 +894,7 @@ class StageController extends Notifier<StageUiState> {
     }
 
     await _persistTranscript(TranscriptRole.user, text);
+    _liveSubtitleIsStatusBanner = false;
     state = state.copyWith(
       liveSubtitle: '我：$text',
       avatarSnapshot: state.avatarSnapshot.copyWith(

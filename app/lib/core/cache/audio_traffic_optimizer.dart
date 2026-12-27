@@ -71,12 +71,30 @@ class AudioTrafficOptimizer {
     if (pcm16Bytes.length < 2) return 0.0;
     final sampleCount = pcm16Bytes.length ~/ 2;
     final view = ByteData.sublistView(pcm16Bytes);
+    // Use peak windowed RMS (40ms windows) so short utterances inside a 1s chunk
+    // are not diluted below speechThreshold by surrounding silence.
+    const windowSamples = 640;
+    if (sampleCount <= windowSamples) {
+      return _computeWindowRms(view, 0, sampleCount);
+    }
+    var peak = 0.0;
+    for (var start = 0; start < sampleCount; start += windowSamples) {
+      final end = math.min(sampleCount, start + windowSamples);
+      final rms = _computeWindowRms(view, start, end);
+      if (rms > peak) peak = rms;
+    }
+    return peak;
+  }
+
+  static double _computeWindowRms(ByteData view, int start, int end) {
+    final count = end - start;
+    if (count <= 0) return 0.0;
     var sumSq = 0.0;
-    for (var i = 0; i < sampleCount; i++) {
+    for (var i = start; i < end; i++) {
       final sample = view.getInt16(i * 2, Endian.little) / 32768.0;
       sumSq += sample * sample;
     }
-    return (math.sqrt(sumSq / sampleCount) * 3.2).clamp(0.0, 1.0);
+    return (math.sqrt(sumSq / count) * 3.2).clamp(0.0, 1.0);
   }
 
   void reset() {

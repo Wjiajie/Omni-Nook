@@ -212,8 +212,10 @@ class StagePage extends ConsumerWidget {
                                         ? (stage.avatarSnapshot.state ==
                                                   AvatarVisualState.speaking
                                               ? '轻点形象或随时开口即可打断'
-                                              : '硬件 AEC 已开启'
-                                                    '${settings.enableSilenceGate && stage.silenceSavingsPercent > 0 ? " · 静音省流 ${stage.silenceSavingsPercent}%" : ""}')
+                                              : (!stage.aecHardwareActive
+                                                    ? '音频采集未就绪，请挂断重试'
+                                                    : '已接通，直接说话即可 · 硬件 AEC 已开启'
+                                                          '${settings.enableSilenceGate && stage.silenceSavingsPercent > 0 ? " · 静音省流 ${stage.silenceSavingsPercent}%" : ""}'))
                                         : '当前引擎：${providerDesc.displayName} · 按下拨通开始聊天',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(

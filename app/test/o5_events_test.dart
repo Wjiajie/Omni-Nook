@@ -213,6 +213,19 @@ void main() {
       ) as O5ToolCallDoneEvent;
       expect(aborted.isAborted, isTrue);
       expect(aborted.error, 'interrupted');
+
+      final xmlTool = O5ServerEvent.parseRaw(
+        jsonEncode(<String, Object?>{
+          'type': 'response.tool_call.done',
+          'tool_call_id': 'tc_000001',
+          'full_text': '<function name="generate_daily_note"><param name="style_id">warm_letter</param></function>',
+        }),
+      ) as O5ToolCallDoneEvent;
+      expect(xmlTool.isAborted, isFalse);
+      expect(xmlTool.name, 'generate_daily_note');
+      expect(jsonDecode(xmlTool.argsRaw), <String, Object?>{
+        'style_id': 'warm_letter',
+      });
     });
   });
 }

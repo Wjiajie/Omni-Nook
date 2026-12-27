@@ -67,6 +67,9 @@ class DoubaoRealtimeSessionEngine implements RealtimeSessionClient {
   int get audioUnitChunkBytes => 6400; // 200ms @ 16kHz PCM16 mono
 
   @override
+  bool get requiresContinuousAudioClock => false;
+
+  @override
   Stream<SessionInboundUpdate> get updates => _updates.stream;
 
   @override

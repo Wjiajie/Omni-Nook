@@ -573,16 +573,22 @@ class LlmProviderClient {
             ],
           }),
         )
-        .timeout(const Duration(seconds: 40));
+        .timeout(const Duration(seconds: 60));
 
+    final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      final detail = _extractErrorMessage(bodyText) ?? bodyText;
+      final hint =
+          response.statusCode == 404 &&
+              config.providerId == AiProviderId.minicpm
+          ? '（提示：ModelBest 文本笔记推荐使用 MiniCPM5-15B-A2.5B）'
+          : '';
       throw Exception(
-        '${config.descriptor.displayName} API 错误 HTTP ${response.statusCode}: ${utf8.decode(response.bodyBytes, allowMalformed: true)}',
+        '${config.descriptor.displayName} API 错误 HTTP ${response.statusCode}: $detail$hint',
       );
     }
 
-    final decoded =
-        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, Object?>;
+    final decoded = jsonDecode(bodyText) as Map<String, Object?>;
     final choices = decoded['choices'] as List<Object?>? ?? const <Object?>[];
     final first = choices.isNotEmpty
         ? choices.first as Map<String, Object?>
