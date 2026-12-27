@@ -27,6 +27,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   SemanticV5SessionEngine({
     WebSocketChannel Function(Uri uri, Map<String, dynamic> headers)?
     channelFactory,
+    this.initTimeout = defaultInitTimeout,
   }) : _channelFactory = channelFactory ?? _defaultChannelFactory;
 
   static WebSocketChannel _defaultChannelFactory(
@@ -48,9 +49,11 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   static const int _coldStartMaxQueuedUnits = 30;
   static const int _warmMaxQueuedUnits = 2;
   static const int _maxStartedInputIds = 64;
+  static const Duration defaultInitTimeout = Duration(seconds: 15);
 
   final WebSocketChannel Function(Uri uri, Map<String, dynamic> headers)
   _channelFactory;
+  final Duration initTimeout;
 
   final StreamController<SessionInboundUpdate> _updates =
       StreamController<SessionInboundUpdate>.broadcast();
@@ -61,6 +64,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _socketSub;
   Timer? _reconnectTimer;
+  Timer? _initTimeoutTimer;
 
   ProviderProfileConfig? _lastConfig;
   List<O5SystemSegment> _lastSegments = const <O5SystemSegment>[];
@@ -93,6 +97,9 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
 
   @override
   int get audioUnitChunkBytes => 32000; // 1.0s @ 16kHz PCM16 mono -> 64,000B float32 LE
+
+  @override
+  bool get requiresContinuousAudioClock => true;
 
   @override
   Stream<SessionInboundUpdate> get updates => _updates.stream;
@@ -300,6 +307,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
       // Immediately send session.init (do NOT wait for session.queue_done).
       // Ready-for-media stays false until server sends session.created.
       _sendInitEvent();
+      _startInitTimeoutWatchdog();
       _emit(
         const SessionInboundUpdate(
           connectionState: CallConnectionState.connecting,
@@ -317,6 +325,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   }
 
   void _resetSessionState() {
+    _cancelInitTimeoutWatchdog();
     _sessionReady = false;
     _sawQueued = false;
     _ackWarmed = false;
@@ -326,6 +335,27 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     _lastServerErrorMessage = null;
     _pendingUnits.clear();
     _startedInputIds.clear();
+  }
+
+  void _startInitTimeoutWatchdog() {
+    _initTimeoutTimer?.cancel();
+    _initTimeoutTimer = Timer(initTimeout, () {
+      if (_manualDisconnect ||
+          _fatalStopped ||
+          _switchingMode ||
+          _sessionReady) {
+        return;
+      }
+      if (_sawQueued) {
+        return;
+      }
+      _scheduleReconnect('初始化超时，未收到服务端就绪响应');
+    });
+  }
+
+  void _cancelInitTimeoutWatchdog() {
+    _initTimeoutTimer?.cancel();
+    _initTimeoutTimer = null;
   }
 
   void _sendInitEvent() {
@@ -371,6 +401,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
       final event = O5ServerEvent.parseRaw(message);
       switch (event) {
         case O5SessionReadyEvent():
+          _cancelInitTimeoutWatchdog();
           _sessionReady = true;
           _reconnectAttempts = 0;
           _emit(
@@ -383,6 +414,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
         case O5SessionQueueEvent():
           if (event.phase == 'queued' || event.phase == 'update') {
             _sawQueued = true;
+            _cancelInitTimeoutWatchdog();
             final pos = event.position != null
                 ? '（当前第 ${event.position} 位）'
                 : '';
@@ -395,6 +427,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
           } else if (event.phase == 'done' && _sawQueued && !_sessionReady) {
             _sawQueued = false;
             _sendInitEvent();
+            _startInitTimeoutWatchdog();
           }
         case O5SessionClosedEvent():
           _lastServerErrorCode = event.reason;
@@ -488,6 +521,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   void _failFatally(String reason) {
     if (_fatalStopped || _manualDisconnect) return;
     _fatalStopped = true;
+    _cancelInitTimeoutWatchdog();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     unawaited(_socketSub?.cancel());
@@ -507,6 +541,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
 
   void _scheduleReconnect(String reason) {
     if (_manualDisconnect || _fatalStopped || _switchingMode) return;
+    _cancelInitTimeoutWatchdog();
     _reconnectAttempts += 1;
     if (_reconnectAttempts > 5) {
       _fatalStopped = true;
@@ -626,6 +661,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   @override
   Future<void> disconnect() async {
     _manualDisconnect = true;
+    _cancelInitTimeoutWatchdog();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     final channel = _channel;

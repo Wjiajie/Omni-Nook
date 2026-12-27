@@ -284,6 +284,36 @@ sealed class O5ServerEvent {
     return buffer.toString();
   }
 
+  static ({String name, Map<String, Object?> args})? _parseXmlToolCall(
+    String fullText,
+  ) {
+    final fnMatch = RegExp(
+      r'''<function\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)</function>''',
+      caseSensitive: false,
+    ).firstMatch(fullText);
+    if (fnMatch == null) {
+      final openMatch = RegExp(
+        r'''<function\s+name=["']([^"']+)["']''',
+        caseSensitive: false,
+      ).firstMatch(fullText);
+      if (openMatch == null) return null;
+      return (name: openMatch.group(1)!.trim(), args: <String, Object?>{});
+    }
+    final name = fnMatch.group(1)!.trim();
+    final inner = fnMatch.group(2) ?? '';
+    final args = <String, Object?>{};
+    final paramRegex = RegExp(
+      r'''<param\s+name=["']([^"']+)["'][^>]*>([\s\S]*?)</param>''',
+      caseSensitive: false,
+    );
+    for (final m in paramRegex.allMatches(inner)) {
+      final k = m.group(1)!.trim();
+      final v = (m.group(2) ?? '').trim();
+      args[k] = v;
+    }
+    return (name: name, args: args);
+  }
+
   static O5ServerEvent parseJson(Map<String, Object?> json) {
     final type = json['type'] as String? ?? '';
     switch (type) {
@@ -393,6 +423,15 @@ sealed class O5ServerEvent {
             argsRaw = rawArgs;
           } else if (rawArgs != null) {
             argsRaw = jsonEncode(rawArgs);
+          }
+        }
+        // Fallback for ModelBest MiniCPM-o 5.5 XML `full_text` format:
+        // `<function name="generate_daily_note"><param name="style_id">warm_letter</param></function>`
+        if (name.isEmpty && json['full_text'] is String) {
+          final parsed = _parseXmlToolCall(json['full_text'] as String);
+          if (parsed != null) {
+            name = parsed.name;
+            argsRaw = jsonEncode(parsed.args);
           }
         }
         final error = json['error'];

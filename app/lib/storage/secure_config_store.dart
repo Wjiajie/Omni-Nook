@@ -137,10 +137,12 @@ class SecureConfigStore {
         realtimeUrl = prefs.getString(_kLegacyMinicpmUrl) ?? realtimeUrl;
       }
 
+      var llmBaseUrl =
+          prefs.getString(_prefKey(id, 'llm_url')) ?? defaults.llmBaseUrl;
       var llmModel =
           prefs.getString(_prefKey(id, 'llm_model')) ?? defaults.llmModel;
 
-      // Migrate broken legacy portal URL / omni default / lowercase LLM model and persist immediately.
+      // Migrate broken legacy portal URL / omni default / realtime-only LLM model and persist immediately.
       if (id == AiProviderId.minicpm) {
         final trimmedUrl = realtimeUrl.trim();
         final parsedRt = Uri.tryParse(trimmedUrl);
@@ -153,8 +155,13 @@ class SecureConfigStore {
           await prefs.setString(_prefKey(id, 'rt_url'), realtimeUrl);
           await prefs.remove(_kLegacyMinicpmUrl);
         }
-        if (llmModel.trim() == 'minicpm-o-5.5') {
-          llmModel = 'MiniCPM-o-5.5';
+        final parsedLlm = Uri.tryParse(llmBaseUrl.trim());
+        final isModelBestLlm =
+            parsedLlm?.host == 'api.modelbest.cn' ||
+            llmBaseUrl.trim().contains('api.modelbest.cn');
+        if (isModelBestLlm &&
+            llmModel.trim().toLowerCase() == 'minicpm-o-5.5') {
+          llmModel = 'MiniCPM5-15B-A2.5B';
           await prefs.setString(_prefKey(id, 'llm_model'), llmModel);
         }
       }
@@ -167,8 +174,7 @@ class SecureConfigStore {
             prefs.getString(_prefKey(id, 'rt_model')) ?? defaults.realtimeModel,
         realtimeVoice:
             prefs.getString(_prefKey(id, 'rt_voice')) ?? defaults.realtimeVoice,
-        llmBaseUrl:
-            prefs.getString(_prefKey(id, 'llm_url')) ?? defaults.llmBaseUrl,
+        llmBaseUrl: llmBaseUrl,
         llmModel: llmModel,
         realtimeAppId:
             prefs.getString(_prefKey(id, 'rt_app_id')) ??

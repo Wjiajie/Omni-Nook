@@ -41,6 +41,10 @@ abstract interface class RealtimeSessionClient {
   int get preferredInputSampleRate;
   int get preferredOutputSampleRate;
   int get audioUnitChunkBytes;
+
+  /// Whether the provider requires fixed-rate audio chunks even during silence
+  /// to keep its full-duplex turn clock advancing (e.g. MiniCPM-o `semantic-v5`).
+  bool get requiresContinuousAudioClock;
   Stream<SessionInboundUpdate> get updates;
 
   Future<void> connect({

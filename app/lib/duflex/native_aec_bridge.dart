@@ -40,9 +40,11 @@ class NativeAecBridge {
       StreamController<NativeAudioFrameEvent>.broadcast();
   StreamSubscription<dynamic>? _platformSub;
   bool _running = false;
+  String? _lastStreamError;
 
   Stream<NativeAudioFrameEvent> get events => _frameController.stream;
   bool get isRunning => _running;
+  String? get lastStreamError => _lastStreamError;
 
   Future<bool> startCallAudio({
     int inputSampleRate = 16000,
@@ -52,6 +54,7 @@ class NativeAecBridge {
     if (_running) {
       return true;
     }
+    _lastStreamError = null;
     try {
       final result = await _method.invokeMethod<bool>(
         'startCallAudio',
@@ -63,13 +66,15 @@ class NativeAecBridge {
         },
       );
       _running = result ?? true;
-      await _platformSub?.cancel();
-      _platformSub = _events.receiveBroadcastStream().listen(
-        _onPlatformEvent,
-        onError: (Object _) {
-          // Headless / unsupported platform falls back cleanly.
-        },
-      );
+      if (_running) {
+        await _platformSub?.cancel();
+        _platformSub = _events.receiveBroadcastStream().listen(
+          _onPlatformEvent,
+          onError: (Object error) {
+            _lastStreamError = '$error';
+          },
+        );
+      }
       return _running;
     } on MissingPluginException {
       _running = false;
@@ -162,6 +167,30 @@ class NativeAecBridge {
       // Safe no-op.
     } on PlatformException {
       // Safe no-op.
+    }
+  }
+
+  Future<String?> getLastAudioError() async {
+    try {
+      return await _method.invokeMethod<String>('getLastAudioError');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<Map<String, Object?>?> getAudioDiagnostics() async {
+    try {
+      final raw = await _method.invokeMethod<Object?>('getAudioDiagnostics');
+      if (raw is Map) {
+        return raw.map((Object? key, Object? value) => MapEntry('$key', value));
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

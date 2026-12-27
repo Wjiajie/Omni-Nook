@@ -5,6 +5,8 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let audioEngine = HardwareAecAudioEngine()
+  private var methodChannel: FlutterMethodChannel?
+  private var eventChannel: FlutterEventChannel?
 
   override func application(
     _ application: UIApplication,
@@ -17,11 +19,12 @@ import UIKit
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     let messenger = engineBridge.applicationRegistrar.messenger()
-    let methodChannel = FlutterMethodChannel(
+    let channel = FlutterMethodChannel(
       name: "com.omninook/native_aec",
       binaryMessenger: messenger
     )
-    methodChannel.setMethodCallHandler { [weak self] call, result in
+    methodChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else {
         result(nil)
         return
@@ -58,6 +61,10 @@ import UIKit
         let args = call.arguments as? [String: Any]
         self.audioEngine.setSpeakerphone(args?["enabled"] as? Bool ?? true)
         result(nil)
+      case "getLastAudioError":
+        result(self.audioEngine.lastAudioError)
+      case "getAudioDiagnostics":
+        result(self.audioEngine.diagnostics())
       case "stopCallAudio":
         self.audioEngine.stop()
         result(nil)
@@ -66,40 +73,64 @@ import UIKit
       }
     }
 
-    let eventChannel = FlutterEventChannel(
+    let events = FlutterEventChannel(
       name: "com.omninook/native_aec_stream",
       binaryMessenger: messenger
     )
-    eventChannel.setStreamHandler(audioEngine)
+    eventChannel = events
+    events.setStreamHandler(audioEngine)
   }
 }
 
 /// Full-duplex iOS hardware AEC engine backed by AVAudioSession(.voiceChat) and
 /// AVAudioEngine inputNode.setVoiceProcessingEnabled(true) (VoiceProcessingIO AudioUnit).
 final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
-  private let engine = AVAudioEngine()
-  private let playerNode = AVAudioPlayerNode()
-  private let stateQueue = DispatchQueue(label: "com.omninook.aec.state")
+  private var engine: AVAudioEngine?
+  private var playerNode: AVAudioPlayerNode?
 
   private var eventSink: FlutterEventSink?
   private var isRunning = false
   private var isMuted = false
   private var latestAiRms: Double = 0.0
   private var playbackFormat: AVAudioFormat?
-  private var converter: AVAudioConverter?
+  private var aecActive = false
+  private(set) var lastAudioError: String?
+
+  private var tapCount = 0
+  private var onListenCount = 0
+  private var onCancelCount = 0
+  private var sinkNilCount = 0
+  private var emitCount = 0
+  private var lastInputRate: Double = 0.0
+  private var lastInputCh: Int = 0
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-    stateQueue.async {
-      self.eventSink = events
-    }
+    self.eventSink = events
+    self.onListenCount += 1
     return nil
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    stateQueue.async {
-      self.eventSink = nil
-    }
+    self.eventSink = nil
+    self.onCancelCount += 1
     return nil
+  }
+
+  func diagnostics() -> [String: Any] {
+    let session = AVAudioSession.sharedInstance()
+    return [
+      "engineRunning": engine?.isRunning ?? false,
+      "tapCount": tapCount,
+      "onListenCount": onListenCount,
+      "onCancelCount": onCancelCount,
+      "sinkNilCount": sinkNilCount,
+      "emitCount": emitCount,
+      "aecActive": aecActive,
+      "inputRate": lastInputRate,
+      "inputCh": lastInputCh,
+      "sessionRate": session.sampleRate,
+      "lastError": lastAudioError ?? "",
+    ]
   }
 
   func start(
@@ -110,6 +141,13 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
     if isRunning {
       return true
     }
+    lastAudioError = nil
+    tapCount = 0
+    sinkNilCount = 0
+    emitCount = 0
+    lastInputRate = 0.0
+    lastInputCh = 0
+
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(
@@ -117,7 +155,6 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
         mode: .voiceChat,
         options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
       )
-      try session.setPreferredSampleRate(playbackSampleRate)
       try session.setPreferredIOBufferDuration(0.02)
       try session.setActive(true)
       if speakerphone {
@@ -126,51 +163,62 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
         try? session.overrideOutputAudioPort(.none)
       }
 
-      let inputNode = engine.inputNode
-      var aecActive = false
-      do {
-        try inputNode.setVoiceProcessingEnabled(true)
-        aecActive = true
-      } catch {
-        aecActive = false
-      }
-
-      guard let uplinkFormat = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
-        sampleRate: inputSampleRate,
-        channels: 1,
-        interleaved: true
-      ), let downlinkFormat = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
+      // Standard non-interleaved Float32 format required by AVAudioMixerNode on iOS.
+      guard let downlinkFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
         sampleRate: playbackSampleRate,
         channels: 1,
-        interleaved: true
+        interleaved: false
       ) else {
+        lastAudioError = "无法创建下行音频格式（downlink=\(playbackSampleRate)Hz）"
         return false
       }
       playbackFormat = downlinkFormat
 
-      if !engine.attachedNodes.contains(playerNode) {
-        engine.attach(playerNode)
-      }
-      engine.disconnectNodeOutput(playerNode)
-      engine.connect(playerNode, to: engine.mainMixerNode, format: downlinkFormat)
+      // Create fresh engine & player after AVAudioSession is active.
+      let eng = AVAudioEngine()
+      let player = AVAudioPlayerNode()
+      let inputNode = eng.inputNode
+      let outputNode = eng.outputNode
+      let mainMixer = eng.mainMixerNode
 
-      let inputFormat = inputNode.outputFormat(forBus: 0)
-      converter = AVAudioConverter(from: inputFormat, to: uplinkFormat)
+      eng.attach(player)
+      eng.connect(player, to: mainMixer, format: downlinkFormat)
+
+      // Enable VoiceProcessingIO on BOTH input and output nodes while stopped.
+      do {
+        try inputNode.setVoiceProcessingEnabled(true)
+        try outputNode.setVoiceProcessingEnabled(true)
+        aecActive = true
+      } catch {
+        aecActive = false
+        try? inputNode.setVoiceProcessingEnabled(false)
+        try? outputNode.setVoiceProcessingEnabled(false)
+        lastAudioError = "硬件回声消除未启用（已降级）：\(error.localizedDescription)"
+      }
+
+      let busFormat = inputNode.outputFormat(forBus: 0)
+      lastInputRate = busFormat.sampleRate
+      lastInputCh = Int(busFormat.channelCount)
+      let tapFormat: AVAudioFormat? =
+        (busFormat.sampleRate > 0 && busFormat.channelCount > 0) ? busFormat : nil
 
       inputNode.removeTap(onBus: 0)
-      inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+      inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, _ in
         guard let self = self, self.isRunning else { return }
-        self.handleCapturedBuffer(buffer, targetFormat: uplinkFormat, aecActive: aecActive)
+        self.handleCapturedBuffer(buffer, targetSampleRate: inputSampleRate, aecActive: self.aecActive)
       }
 
-      engine.prepare()
-      try engine.start()
-      playerNode.play()
-      isRunning = true
+      self.engine = eng
+      self.playerNode = player
+      self.isRunning = true
+
+      eng.prepare()
+      try eng.start()
+      player.play()
       return true
     } catch {
+      lastAudioError = "AVAudioEngine 启动失败：\(error.localizedDescription)"
       stop()
       return false
     }
@@ -178,50 +226,81 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
 
   private func handleCapturedBuffer(
     _ buffer: AVAudioPCMBuffer,
-    targetFormat: AVAudioFormat,
+    targetSampleRate: Double,
     aecActive: Bool
   ) {
-    guard let converter = converter else { return }
-    let ratio = targetFormat.sampleRate / buffer.format.sampleRate
-    let outCapacity = AVAudioFrameCount(max(1.0, Double(buffer.frameLength) * ratio + 32.0))
-    guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
-      return
-    }
+    tapCount += 1
+    let srcFrameCount = Int(buffer.frameLength)
+    guard srcFrameCount > 0 else { return }
+    let srcSampleRate = max(1.0, buffer.format.sampleRate)
+    lastInputRate = srcSampleRate
+    lastInputCh = Int(buffer.format.channelCount)
+    let outSampleRate = max(1.0, targetSampleRate)
+    let outFrameCount = max(1, Int((Double(srcFrameCount) * outSampleRate / srcSampleRate).rounded()))
+    let byteCount = outFrameCount * MemoryLayout<Int16>.size
 
-    var consumed = false
-    var convertError: NSError?
-    let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-      if consumed {
-        outStatus.pointee = .noDataNow
-        return nil
-      }
-      consumed = true
-      outStatus.pointee = .haveData
-      return buffer
-    }
-
-    converter.convert(to: outBuffer, error: &convertError, withInputFrom: inputBlock)
-    guard convertError == nil,
-          outBuffer.frameLength > 0,
-          let int16Ptr = outBuffer.int16ChannelData else {
-      return
-    }
-
-    let byteCount = Int(outBuffer.frameLength) * MemoryLayout<Int16>.size
     let payload: Data
     let userRms: Double
     if isMuted {
       payload = Data(count: byteCount)
       userRms = 0.0
+    } else if let floatPtr = buffer.floatChannelData?[0] {
+      var outData = Data(count: byteCount)
+      var sumSq = 0.0
+      let step = srcSampleRate / outSampleRate
+      outData.withUnsafeMutableBytes { rawOut in
+        guard let dst = rawOut.bindMemory(to: Int16.self).baseAddress else { return }
+        for i in 0..<outFrameCount {
+          let srcPos = Double(i) * step
+          let idx0 = min(srcFrameCount - 1, max(0, Int(srcPos)))
+          let idx1 = min(srcFrameCount - 1, idx0 + 1)
+          let frac = Float(srcPos - Double(idx0))
+          var sample = floatPtr[idx0] * (1.0 - frac) + floatPtr[idx1] * frac
+          if sample.isNaN || !sample.isFinite {
+            sample = 0.0
+          }
+          sample = min(1.0, max(-1.0, sample))
+          dst[i] = Int16((sample * 32767.0).rounded())
+          sumSq += Double(sample * sample)
+        }
+      }
+      payload = outData
+      userRms = min(1.0, max(0.0, sqrt(sumSq / Double(outFrameCount)) * 3.2))
+    } else if let int16Ptr = buffer.int16ChannelData?[0] {
+      var outData = Data(count: byteCount)
+      var sumSq = 0.0
+      let step = srcSampleRate / outSampleRate
+      outData.withUnsafeMutableBytes { rawOut in
+        guard let dst = rawOut.bindMemory(to: Int16.self).baseAddress else { return }
+        for i in 0..<outFrameCount {
+          let srcPos = Double(i) * step
+          let idx0 = min(srcFrameCount - 1, max(0, Int(srcPos)))
+          let idx1 = min(srcFrameCount - 1, idx0 + 1)
+          let frac = Float(srcPos - Double(idx0))
+          let s0 = Float(int16Ptr[idx0]) / 32768.0
+          let s1 = Float(int16Ptr[idx1]) / 32768.0
+          let sample = min(1.0, max(-1.0, s0 * (1.0 - frac) + s1 * frac))
+          dst[i] = Int16((sample * 32767.0).rounded())
+          sumSq += Double(sample * sample)
+        }
+      }
+      payload = outData
+      userRms = min(1.0, max(0.0, sqrt(sumSq / Double(outFrameCount)) * 3.2))
     } else {
-      payload = Data(bytes: int16Ptr[0], count: byteCount)
-      userRms = computeInt16Rms(int16Ptr[0], count: Int(outBuffer.frameLength))
+      lastAudioError = "不支持的麦克风缓冲区格式（fmt=\(buffer.format.commonFormat.rawValue), sr=\(srcSampleRate), ch=\(buffer.format.channelCount)）"
+      return
     }
 
     let route = detectCurrentRoute()
     let aiRmsSnapshot = latestAiRms
     DispatchQueue.main.async { [weak self] in
-      self?.eventSink?([
+      guard let self = self else { return }
+      guard let sink = self.eventSink else {
+        self.sinkNilCount += 1
+        return
+      }
+      self.emitCount += 1
+      sink([
         "pcm": FlutterStandardTypedData(bytes: payload),
         "userRms": userRms,
         "aiRms": aiRmsSnapshot,
@@ -232,33 +311,42 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
   }
 
   func enqueuePlaybackPcm(_ data: Data) {
-    guard isRunning, !data.isEmpty, let format = playbackFormat else { return }
-    let frameCount = UInt32(data.count / MemoryLayout<Int16>.size)
-    guard frameCount > 0,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
-          let dst = buffer.int16ChannelData else {
+    guard isRunning, let player = playerNode, !data.isEmpty, let format = playbackFormat else { return }
+    let sampleCount = data.count / MemoryLayout<Int16>.size
+    guard sampleCount > 0,
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleCount)),
+          let dst = buffer.floatChannelData?[0] else {
       return
     }
-    buffer.frameLength = frameCount
+    buffer.frameLength = AVAudioFrameCount(sampleCount)
+
+    var sumSq = 0.0
     data.withUnsafeBytes { rawBuffer in
-      if let src = rawBuffer.baseAddress {
-        memcpy(dst[0], src, Int(frameCount) * MemoryLayout<Int16>.size)
+      for i in 0..<sampleCount {
+        let offset = i * MemoryLayout<Int16>.size
+        let lo = UInt16(rawBuffer[offset])
+        let hi = UInt16(rawBuffer[offset + 1]) << 8
+        let sample = Int16(bitPattern: lo | hi)
+        let normalized = Float(sample) / 32768.0
+        dst[i] = normalized
+        sumSq += Double(normalized * normalized)
       }
     }
-    latestAiRms = computeInt16Rms(dst[0], count: Int(frameCount))
-    if !playerNode.isPlaying {
-      playerNode.play()
+    latestAiRms = min(1.0, max(0.0, sqrt(sumSq / Double(sampleCount)) * 3.2))
+    if !player.isPlaying {
+      player.play()
     }
-    playerNode.scheduleBuffer(buffer) { [weak self] in
+    player.scheduleBuffer(buffer) { [weak self] in
       self?.latestAiRms = 0.0
     }
   }
 
   func flushPlaybackBuffer() {
     latestAiRms = 0.0
-    playerNode.stop()
+    guard let player = playerNode else { return }
+    player.stop()
     if isRunning {
-      playerNode.play()
+      player.play()
     }
   }
 
@@ -274,10 +362,13 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
   func stop() {
     isRunning = false
     latestAiRms = 0.0
-    engine.inputNode.removeTap(onBus: 0)
-    playerNode.stop()
-    engine.stop()
-    converter = nil
+    if let eng = engine {
+      eng.inputNode.removeTap(onBus: 0)
+    }
+    playerNode?.stop()
+    engine?.stop()
+    playerNode = nil
+    engine = nil
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
@@ -298,15 +389,5 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
       }
     }
     return "speaker"
-  }
-
-  private func computeInt16Rms(_ samples: UnsafePointer<Int16>, count: Int) -> Double {
-    guard count > 0 else { return 0.0 }
-    var sumSq = 0.0
-    for i in 0..<count {
-      let normalized = Double(samples[i]) / 32768.0
-      sumSq += normalized * normalized
-    }
-    return min(1.0, max(0.0, sqrt(sumSq / Double(count)) * 3.2))
   }
 }

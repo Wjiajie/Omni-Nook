@@ -14,6 +14,7 @@ import 'package:omni_nook/core/llm/llm_provider_client.dart';
 import 'package:omni_nook/core/protocol/o5_events.dart';
 import 'package:omni_nook/core/session/realtime_session_client.dart';
 import 'package:omni_nook/core/session/realtime_session_registry.dart';
+import 'package:omni_nook/domain/models/app_settings.dart';
 import 'package:omni_nook/domain/models/call_models.dart';
 import 'package:omni_nook/domain/models/provider_models.dart';
 import 'package:omni_nook/presentation/providers/app_providers.dart';
@@ -22,6 +23,14 @@ import 'package:omni_nook/storage/secure_config_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _TestRealtimeClient implements RealtimeSessionClient {
+  _TestRealtimeClient({
+    this.emitInitBannerBeforeConnect = false,
+    this.continuousClock = false,
+  });
+
+  final bool emitInitBannerBeforeConnect;
+  final bool continuousClock;
+  final List<Uint8List> sentAudioUnits = <Uint8List>[];
   final StreamController<SessionInboundUpdate> _updates =
       StreamController<SessionInboundUpdate>.broadcast();
 
@@ -38,6 +47,9 @@ class _TestRealtimeClient implements RealtimeSessionClient {
   int get audioUnitChunkBytes => 6400;
 
   @override
+  bool get requiresContinuousAudioClock => continuousClock;
+
+  @override
   Stream<SessionInboundUpdate> get updates => _updates.stream;
 
   @override
@@ -47,6 +59,15 @@ class _TestRealtimeClient implements RealtimeSessionClient {
     required List<O5ToolDefinition> tools,
     bool enablePromptCaching = true,
   }) async {
+    if (emitInitBannerBeforeConnect) {
+      _updates.add(
+        const SessionInboundUpdate(
+          connectionState: CallConnectionState.connecting,
+          statusBanner: '正在初始化 MiniCPM-o 5.5 会话…',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     _updates.add(
       const SessionInboundUpdate(
         connectionState: CallConnectionState.connected,
@@ -60,7 +81,9 @@ class _TestRealtimeClient implements RealtimeSessionClient {
     required Uint8List pcm16Mono16k,
     bool forceListen = false,
     String? jpegFrameBase64,
-  }) async {}
+  }) async {
+    sentAudioUnits.add(pcm16Mono16k);
+  }
 
   @override
   Future<void> sendTextMessage(String text) async {
@@ -424,4 +447,106 @@ void main() {
       await tester.runAsync(memoryDb.close);
     },
   );
+
+  testWidgets(
+    'clears init status banner upon connected and shows clean note error text',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1206, 2622);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final memoryDb = AppDatabase(NativeDatabase.memory());
+      final fakeClient = _TestRealtimeClient(
+        emitInitBannerBeforeConnect: true,
+        continuousClock: true,
+      );
+      final fakeRegistry = RealtimeSessionRegistry(
+        builders: <AiProviderId, RealtimeSessionBuilder>{
+          AiProviderId.google: (_) => fakeClient,
+          AiProviderId.minicpm: (_) => fakeClient,
+        },
+      );
+      final mockHttp = MockClient((http.Request request) async {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'error': <String, Object?>{
+              'code': 'model_not_found',
+              'message': '模型不可用',
+            },
+          }),
+          404,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final vault = InMemorySecretVault();
+      final store = SecureConfigStore(secretVault: vault);
+      await tester.runAsync(() async {
+        await store.save(
+          ProviderProfileConfig.defaultsFor(AiProviderId.minicpm)
+              .copyWith(apiKey: 'sk-test-minicpm')
+              .let(
+                (ProviderProfileConfig p) => AppSettings(
+                  activeProvider: AiProviderId.minicpm,
+                  providerProfiles: <AiProviderId, ProviderProfileConfig>{
+                    AiProviderId.minicpm: p,
+                  },
+                ),
+              ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(memoryDb),
+            secureConfigStoreProvider.overrideWithValue(store),
+            realtimeSessionRegistryProvider.overrideWithValue(fakeRegistry),
+            llmProviderClientProvider.overrideWithValue(
+              LlmProviderClient(httpClient: mockHttp),
+            ),
+          ],
+          child: const OmniNookApp(),
+        ),
+      );
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester);
+
+      // Start call -> emits init banner, then connected -> banner MUST clear!
+      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      for (var i = 0; i < 8; i++) {
+        await _flushRealAsync(tester, 50);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
+      expect(find.text('正在初始化 MiniCPM-o 5.5 会话…'), findsNothing);
+
+      // Hang up and test Daily Notes error strips raw Exception/Bad state prefix
+      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      await _flushRealAsync(tester, 80);
+      await _pumpTransition(tester, 200);
+
+      await tester.tap(find.byKey(const Key('stage_notes_btn')));
+      await _flushRealAsync(tester, 100);
+      await _pumpTransition(tester);
+
+      await tester.tap(find.byKey(const Key('notes_generate_today_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 300);
+
+      expect(find.textContaining('Bad state:'), findsNothing);
+      expect(find.textContaining('Exception:'), findsNothing);
+      expect(find.textContaining('暂无对话记录'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(memoryDb.close);
+    },
+  );
+}
+
+extension _LetExt<T> on T {
+  R let<R>(R Function(T value) block) => block(this);
 }

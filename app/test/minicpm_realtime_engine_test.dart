@@ -188,8 +188,12 @@ void main() {
         minicpm.realtimeUrl,
         'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio',
       );
-      expect(minicpm.llmModel, 'MiniCPM-o-5.5');
+      expect(minicpm.llmModel, 'MiniCPM5-15B-A2.5B');
       final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString('pref_provider_minicpm_llm_model'),
+        'MiniCPM5-15B-A2.5B',
+      );
       expect(
         prefs.getString('pref_provider_minicpm_rt_url'),
         'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio',
@@ -368,5 +372,38 @@ void main() {
         await engine.dispose();
       },
     );
+
+    test('triggers reconnect if session.created is not received before initTimeout', () async {
+      final engine = SemanticV5SessionEngine(
+        initTimeout: const Duration(milliseconds: 60),
+        channelFactory: (Uri uri, Map<String, dynamic> headers) {
+          return _FakeWebSocketChannel();
+        },
+      );
+      expect(engine.requiresContinuousAudioClock, isTrue);
+
+      final updates = <SessionInboundUpdate>[];
+      final sub = engine.updates.listen(updates.add);
+
+      await engine.connect(
+        config: ProviderProfileConfig.defaultsFor(AiProviderId.minicpm)
+            .copyWith(apiKey: 'test-key'),
+        prompt: const StructuredPromptPayload(staticPrefix: 'sys'),
+        tools: const <O5ToolDefinition>[],
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(
+        updates.any(
+          (SessionInboundUpdate u) =>
+              u.connectionState == CallConnectionState.reconnecting &&
+              (u.statusBanner ?? '').contains('初始化超时'),
+        ),
+        isTrue,
+      );
+
+      await sub.cancel();
+      await engine.dispose();
+    });
   });
 }
