@@ -45,7 +45,8 @@ class NativeAecBridge {
   bool get isRunning => _running;
 
   Future<bool> startCallAudio({
-    int sampleRate = 16000,
+    int inputSampleRate = 16000,
+    int playbackSampleRate = 24000,
     bool speakerphone = true,
   }) async {
     if (_running) {
@@ -55,7 +56,9 @@ class NativeAecBridge {
       final result = await _method.invokeMethod<bool>(
         'startCallAudio',
         <String, Object>{
-          'sampleRate': sampleRate,
+          'sampleRate': inputSampleRate,
+          'inputSampleRate': inputSampleRate,
+          'playbackSampleRate': playbackSampleRate,
           'speakerphone': speakerphone,
         },
       );

@@ -8,14 +8,17 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/bus/agent_bus.dart';
+import '../../core/cache/audio_traffic_optimizer.dart';
+import '../../core/cache/prompt_cache_optimizer.dart';
+import '../../core/llm/llm_provider_client.dart';
 import '../../core/notes/daily_note_generator.dart';
 import '../../core/protocol/o5_events.dart';
-import '../../core/session/demo_session_engine.dart';
 import '../../core/session/realtime_session_client.dart';
-import '../../core/session/semantic_v5_session_engine.dart';
+import '../../core/session/realtime_session_registry.dart';
 import '../../domain/models/app_settings.dart';
 import '../../domain/models/avatar_models.dart';
 import '../../domain/models/call_models.dart';
+import '../../domain/models/provider_models.dart';
 import '../../duflex/camera_frame_sampler.dart';
 import '../../duflex/foreground_memory_assembler.dart';
 import '../../duflex/native_aec_bridge.dart';
@@ -41,6 +44,24 @@ final agentBusProvider = Provider<AgentBus>((Ref ref) {
   return bus;
 });
 
+final promptCacheOptimizerProvider = Provider<PromptCacheOptimizer>((Ref ref) {
+  return PromptCacheOptimizer();
+});
+
+final llmProviderClientProvider = Provider<LlmProviderClient>((Ref ref) {
+  return LlmProviderClient(
+    cacheOptimizer: ref.watch(promptCacheOptimizerProvider),
+  );
+});
+
+final realtimeSessionRegistryProvider = Provider<RealtimeSessionRegistry>((
+  Ref ref,
+) {
+  return RealtimeSessionRegistry(
+    cacheOptimizer: ref.watch(promptCacheOptimizerProvider),
+  );
+});
+
 final nativeAecBridgeProvider = Provider<NativeAecBridge>((Ref ref) {
   final bridge = NativeAecBridge();
   ref.onDispose(bridge.dispose);
@@ -55,6 +76,7 @@ final dailyNoteGeneratorProvider = Provider<DailyNoteGenerator>((Ref ref) {
   return DailyNoteGenerator(
     database: ref.watch(appDatabaseProvider),
     agentBus: ref.watch(agentBusProvider),
+    llmClient: ref.watch(llmProviderClientProvider),
   );
 });
 
@@ -64,13 +86,29 @@ final foregroundMemoryAssemblerProvider = Provider<ForegroundMemoryAssembler>((
   return ForegroundMemoryAssembler(database: ref.watch(appDatabaseProvider));
 });
 
+// ── Last Cache Metrics Telemetry ─────────────────────────────────────────────
+
+class LastCacheMetricsNotifier extends Notifier<CacheUsageMetrics?> {
+  @override
+  CacheUsageMetrics? build() => null;
+
+  void record(CacheUsageMetrics metrics) {
+    state = metrics;
+  }
+}
+
+final lastCacheMetricsProvider =
+    NotifierProvider<LastCacheMetricsNotifier, CacheUsageMetrics?>(
+      LastCacheMetricsNotifier.new,
+    );
+
 // ── Settings Controller ──────────────────────────────────────────────────────
 
 class SettingsController extends Notifier<AppSettings> {
   @override
   AppSettings build() {
     Future<void>.microtask(_hydrate);
-    return const AppSettings();
+    return AppSettings();
   }
 
   Future<void> _hydrate() async {
@@ -87,16 +125,37 @@ class SettingsController extends Notifier<AppSettings> {
     return updateSettings(state.copyWith(defaultAvatar: skin));
   }
 
-  Future<void> setVoicePreset(String presetId) {
-    return updateSettings(state.copyWith(voicePresetId: presetId));
+  Future<void> setActiveProvider(AiProviderId providerId) {
+    return updateSettings(state.copyWith(activeProvider: providerId));
+  }
+
+  Future<void> setUseSeparateNoteProvider(bool enabled) {
+    return updateSettings(state.copyWith(useSeparateNoteProvider: enabled));
+  }
+
+  Future<void> setNoteProvider(AiProviderId providerId) {
+    return updateSettings(state.copyWith(noteProvider: providerId));
+  }
+
+  Future<void> setEnablePromptCaching(bool enabled) {
+    return updateSettings(state.copyWith(enablePromptCaching: enabled));
+  }
+
+  Future<void> setEnableSilenceGate(bool enabled) {
+    return updateSettings(state.copyWith(enableSilenceGate: enabled));
+  }
+
+  Future<void> updateProviderProfile(ProviderProfileConfig profile) {
+    return updateSettings(state.withUpdatedProfile(profile));
+  }
+
+  Future<void> setVoiceForActiveProvider(String voiceId) {
+    final updated = state.activeRealtimeConfig.copyWith(realtimeVoice: voiceId);
+    return updateProviderProfile(updated);
   }
 
   Future<void> setDefaultNoteStyle(String styleId) {
     return updateSettings(state.copyWith(defaultNoteStyleId: styleId));
-  }
-
-  Future<void> setDemoMode(bool enabled) {
-    return updateSettings(state.copyWith(demoModeEnabled: enabled));
   }
 
   Future<void> setShowLiveSubtitle(bool enabled) {
@@ -110,10 +169,6 @@ class SettingsController extends Notifier<AppSettings> {
         dailyReminderTime: time ?? state.dailyReminderTime,
       ),
     );
-  }
-
-  Future<void> updateConnection(ModelConnectionConfig connection) {
-    return updateSettings(state.copyWith(connection: connection));
   }
 }
 
@@ -133,12 +188,12 @@ class StageUiState {
     this.audioRoute = AudioRouteKind.speaker,
     this.aecHardwareActive = true,
     this.isCameraEnabled = false,
-    this.isDemoCall = false,
     this.hasUnreadNote = false,
     this.liveSubtitle = '',
     this.transcript = const <TranscriptEntry>[],
     this.activeNotice,
     this.callDurationSec = 0,
+    this.silenceSavingsPercent = 0,
   });
 
   final AvatarSkinType activeAvatar;
@@ -149,12 +204,12 @@ class StageUiState {
   final AudioRouteKind audioRoute;
   final bool aecHardwareActive;
   final bool isCameraEnabled;
-  final bool isDemoCall;
   final bool hasUnreadNote;
   final String liveSubtitle;
   final List<TranscriptEntry> transcript;
   final StageCardNotice? activeNotice;
   final int callDurationSec;
+  final int silenceSavingsPercent;
 
   bool get isCallActive =>
       connectionState == CallConnectionState.connected ||
@@ -170,13 +225,13 @@ class StageUiState {
     AudioRouteKind? audioRoute,
     bool? aecHardwareActive,
     bool? isCameraEnabled,
-    bool? isDemoCall,
     bool? hasUnreadNote,
     String? liveSubtitle,
     List<TranscriptEntry>? transcript,
     StageCardNotice? activeNotice,
     bool clearNotice = false,
     int? callDurationSec,
+    int? silenceSavingsPercent,
   }) {
     return StageUiState(
       activeAvatar: activeAvatar ?? this.activeAvatar,
@@ -187,12 +242,13 @@ class StageUiState {
       audioRoute: audioRoute ?? this.audioRoute,
       aecHardwareActive: aecHardwareActive ?? this.aecHardwareActive,
       isCameraEnabled: isCameraEnabled ?? this.isCameraEnabled,
-      isDemoCall: isDemoCall ?? this.isDemoCall,
       hasUnreadNote: hasUnreadNote ?? this.hasUnreadNote,
       liveSubtitle: liveSubtitle ?? this.liveSubtitle,
       transcript: transcript ?? this.transcript,
       activeNotice: clearNotice ? null : (activeNotice ?? this.activeNotice),
       callDurationSec: callDurationSec ?? this.callDurationSec,
+      silenceSavingsPercent:
+          silenceSavingsPercent ?? this.silenceSavingsPercent,
     );
   }
 }
@@ -200,6 +256,7 @@ class StageUiState {
 class StageController extends Notifier<StageUiState> {
   final Uuid _uuid = const Uuid();
   final CameraFrameSampler _frameSampler = CameraFrameSampler();
+  final AudioTrafficOptimizer _audioOptimizer = AudioTrafficOptimizer();
 
   RealtimeSessionClient? _session;
   StreamSubscription<SessionInboundUpdate>? _sessionSub;
@@ -219,6 +276,7 @@ class StageController extends Notifier<StageUiState> {
   final BytesBuilder _uplinkPcmBuffer = BytesBuilder(copy: false);
   DateTime _lastBargeInAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _capturingCameraFrame = false;
+  bool _sessionReadyForMedia = false;
 
   CameraController? get cameraController => _cameraController;
 
@@ -256,7 +314,7 @@ class StageController extends Notifier<StageUiState> {
     state = state.copyWith(
       transcript: rows
           .map(
-            (m) => TranscriptEntry(
+            (Message m) => TranscriptEntry(
               id: m.id,
               role: TranscriptRole.fromWire(m.role),
               text: m.transcript,
@@ -331,41 +389,40 @@ class StageController extends Notifier<StageUiState> {
   }
 
   bool get needsApiKeyGuide {
-    final settings = ref.read(settingsControllerProvider);
-    return !settings.demoModeEnabled &&
-        !settings.connection.hasRealtimeCredentials;
+    return !ref
+        .read(settingsControllerProvider)
+        .activeRealtimeConfig
+        .hasRealtimeCredentials;
   }
 
-  Future<void> startCall({bool forceDemo = false}) async {
+  Future<void> startCall() async {
     if (state.isCallActive) return;
 
     final settings = ref.read(settingsControllerProvider);
-    final useDemo =
-        forceDemo ||
-        settings.demoModeEnabled ||
-        !settings.connection.hasRealtimeCredentials;
-
-    if (forceDemo && !settings.demoModeEnabled) {
-      await ref.read(settingsControllerProvider.notifier).setDemoMode(true);
+    final realtimeConfig = settings.activeRealtimeConfig;
+    if (!realtimeConfig.hasRealtimeCredentials) {
+      state = state.copyWith(
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '尚未配置 ${realtimeConfig.descriptor.displayName}',
+          subtitle: '请前往设置页填写真实 API 密钥后再开始通话。',
+          type: StageNoticeType.error,
+        ),
+      );
+      return;
     }
 
-    // Demand-driven microphone permission (`docs/03-ui-ux-design.md` §5)
-    if (!useDemo) {
-      final granted = await _requestPermissionSafely(Permission.microphone);
-      if (!granted) {
-        state = state.copyWith(
-          activeNotice: StageCardNotice(
-            id: _uuid.v4(),
-            title: '需要麦克风权限',
-            subtitle: '请在系统设置中允许麦克风访问以开始语音通话。',
-            type: StageNoticeType.error,
-          ),
-        );
-        return;
-      }
-    } else {
-      // Best-effort mic permission in demo mode so real voice RMS can still animate!
-      await _requestPermissionSafely(Permission.microphone);
+    final micGranted = await _requestPermissionSafely(Permission.microphone);
+    if (!micGranted) {
+      state = state.copyWith(
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '需要麦克风权限',
+          subtitle: '请在系统设置中允许麦克风访问以开始全双工语音通话。',
+          type: StageNoticeType.error,
+        ),
+      );
+      return;
     }
 
     final convId = _uuid.v4();
@@ -374,44 +431,14 @@ class StageController extends Notifier<StageUiState> {
     _conversationStartedAt = now;
     _currentAiBuffer.clear();
     _uplinkPcmBuffer.clear();
-
-    await ref
-        .read(appDatabaseProvider)
-        .createConversation(
-          id: convId,
-          startedAt: now,
-          avatarType: state.activeAvatar.id,
-          isDemo: useDemo,
-        );
-
-    final assembler = ref.read(foregroundMemoryAssemblerProvider);
-    final segments = await assembler.buildSystemSegments(
-      activeAvatar: state.activeAvatar,
-      settings: settings,
-    );
-    final tools = assembler.buildSessionTools();
-
-    final client = useDemo ? DemoSessionEngine() : SemanticV5SessionEngine();
-    _session = client;
-
-    await _sessionSub?.cancel();
-    _sessionSub = client.updates.listen(_handleSessionUpdate);
-
-    // Start native hardware AEC bridge (gracefully no-ops in headless tests)
-    final aecBridge = ref.read(nativeAecBridgeProvider);
-    await _audioSub?.cancel();
-    _audioSub = aecBridge.events.listen(_handleNativeAudioEvent);
-    final hardwareStarted = await aecBridge.startCallAudio(
-      sampleRate: 16000,
-      speakerphone: state.isSpeakerphone,
-    );
+    _audioOptimizer.reset();
+    _sessionReadyForMedia = false;
 
     state = state.copyWith(
-      isDemoCall: useDemo,
-      aecHardwareActive: hardwareStarted,
       connectionState: CallConnectionState.connecting,
       callDurationSec: 0,
-      liveSubtitle: useDemo ? '正在接入交互演示伙伴…' : '正在连接 MiniCPM-o 5.5…',
+      silenceSavingsPercent: 0,
+      liveSubtitle: '正在连接 ${realtimeConfig.descriptor.displayName}…',
       avatarSnapshot: state.avatarSnapshot.copyWith(
         state: AvatarVisualState.thinking,
         isReconnecting: false,
@@ -419,23 +446,75 @@ class StageController extends Notifier<StageUiState> {
       clearNotice: true,
     );
 
-    _durationTimer?.cancel();
-    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (state.isCallActive) {
-        state = state.copyWith(callDurationSec: state.callDurationSec + 1);
-      }
-    });
+    try {
+      await ref
+          .read(appDatabaseProvider)
+          .createConversation(
+            id: convId,
+            startedAt: now,
+            avatarType: state.activeAvatar.id,
+          );
 
-    await client.connect(
-      config: settings.connection,
-      systemSegments: segments,
-      tools: tools,
-    );
+      final assembler = ref.read(foregroundMemoryAssemblerProvider);
+      final structuredPrompt = await assembler.buildStructuredPrompt(
+        activeAvatar: state.activeAvatar,
+        settings: settings,
+      );
+      final tools = assembler.buildSessionTools();
+
+      final client = ref
+          .read(realtimeSessionRegistryProvider)
+          .createFor(realtimeConfig.providerId);
+      _session = client;
+
+      await _sessionSub?.cancel();
+      _sessionSub = client.updates.listen(_handleSessionUpdate);
+
+      // Start dual sample-rate hardware AEC (16kHz uplink, provider-native 24kHz/16kHz downlink)
+      final aecBridge = ref.read(nativeAecBridgeProvider);
+      await _audioSub?.cancel();
+      _audioSub = aecBridge.events.listen(_handleNativeAudioEvent);
+      final hardwareStarted = await aecBridge.startCallAudio(
+        inputSampleRate: client.preferredInputSampleRate,
+        playbackSampleRate: client.preferredOutputSampleRate,
+        speakerphone: state.isSpeakerphone,
+      );
+
+      state = state.copyWith(aecHardwareActive: hardwareStarted);
+
+      _durationTimer?.cancel();
+      _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (state.isCallActive) {
+          state = state.copyWith(
+            callDurationSec: state.callDurationSec + 1,
+            silenceSavingsPercent: (_audioOptimizer.savingsRatio * 100).round(),
+          );
+        }
+      });
+
+      await client.connect(
+        config: realtimeConfig,
+        prompt: structuredPrompt,
+        tools: tools,
+        enablePromptCaching: settings.enablePromptCaching,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        connectionState: CallConnectionState.error,
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '启动通话失败',
+          subtitle: '$e',
+          type: StageNoticeType.error,
+        ),
+      );
+    }
   }
 
   Future<void> hangUp() async {
     _durationTimer?.cancel();
     _durationTimer = null;
+    _sessionReadyForMedia = false;
     await _disableCameraInternal();
 
     await ref.read(nativeAecBridgeProvider).stopCallAudio();
@@ -473,7 +552,6 @@ class StageController extends Notifier<StageUiState> {
     state = state.copyWith(
       connectionState: CallConnectionState.idle,
       isMuted: false,
-      isDemoCall: false,
       liveSubtitle: '',
       avatarSnapshot: state.avatarSnapshot.copyWith(
         state: state.avatarSnapshot.isBackgroundWorking
@@ -494,7 +572,7 @@ class StageController extends Notifier<StageUiState> {
     final speakingNow =
         state.avatarSnapshot.state == AvatarVisualState.speaking;
 
-    // Instant client-side barge-in detection (<150ms feedback)
+    // Instant client-side barge-in detection (<150ms visual + audio queue flush)
     if (!state.isMuted &&
         speakingNow &&
         userRms > 0.34 &&
@@ -525,28 +603,53 @@ class StageController extends Notifier<StageUiState> {
     );
 
     final pcm = event.pcm16Chunk;
-    if (pcm != null && pcm.isNotEmpty) {
+    final session = _session;
+    if (pcm != null &&
+        pcm.isNotEmpty &&
+        session != null &&
+        _sessionReadyForMedia) {
       _uplinkPcmBuffer.add(pcm);
-      // Dispatch 16kHz PCM16 units (~32000 bytes = 1.0s unit aligned with semantic-v5)
-      if (_uplinkPcmBuffer.length >= 32000) {
+      if (_uplinkPcmBuffer.length >= session.audioUnitChunkBytes) {
         final unitBytes = _uplinkPcmBuffer.takeBytes();
-        final frame = _frameSampler.consumeLatestFrame();
-        unawaited(
-          _session?.sendAudioUnit(
-            pcm16Mono16k: unitBytes,
-            jpegFrameBase64: frame,
-          ),
+        final enableSilenceGate = ref
+            .read(settingsControllerProvider)
+            .enableSilenceGate;
+        final shouldSend = _audioOptimizer.shouldForwardChunk(
+          enabled: enableSilenceGate && !state.isMuted,
+          pcm16Mono: unitBytes,
+          precomputedRms: userRms,
         );
+        final frame = _frameSampler.consumeLatestFrame();
+        if (shouldSend || frame != null) {
+          unawaited(
+            session.sendAudioUnit(
+              pcm16Mono16k: shouldSend ? unitBytes : Uint8List(0),
+              jpegFrameBase64: frame,
+            ),
+          );
+        }
       }
     }
   }
 
   void _handleSessionUpdate(SessionInboundUpdate update) {
+    if (update.readyForMedia) {
+      _sessionReadyForMedia = true;
+    }
+
     if (update.connectionState != null) {
       final conn = update.connectionState!;
       final reconnecting = conn == CallConnectionState.reconnecting;
+      if (reconnecting || conn == CallConnectionState.idle) {
+        _sessionReadyForMedia = false;
+      }
       state = state.copyWith(
         connectionState: conn,
+        liveSubtitle:
+            conn == CallConnectionState.connected &&
+                state.liveSubtitle.startsWith('正在连接')
+            ? ''
+            : state.liveSubtitle,
         avatarSnapshot: state.avatarSnapshot.copyWith(
           isReconnecting: reconnecting,
           state:
@@ -562,16 +665,19 @@ class StageController extends Notifier<StageUiState> {
                 subtitle: update.statusBanner!,
                 type: StageNoticeType.reconnecting,
               )
-            : (conn == CallConnectionState.connected
-                  ? null
-                  : state.activeNotice),
+            : state.activeNotice,
         clearNotice:
             conn == CallConnectionState.connected &&
             state.activeNotice?.type == StageNoticeType.reconnecting,
       );
     }
 
+    if (update.usageMetrics != null) {
+      ref.read(lastCacheMetricsProvider.notifier).record(update.usageMetrics!);
+    }
+
     if (update.serverInterrupted) {
+      unawaited(ref.read(nativeAecBridgeProvider).flushPlaybackBuffer());
       _applyInterruptVisualPulse();
     }
 
@@ -593,22 +699,22 @@ class StageController extends Notifier<StageUiState> {
             .read(nativeAecBridgeProvider)
             .enqueuePlaybackPcm(update.aiPcmChunk!),
       );
+      state = state.copyWith(
+        avatarSnapshot: state.avatarSnapshot.copyWith(
+          state: AvatarVisualState.speaking,
+          aiAudioLevel: AudioTrafficOptimizer.computePcm16Rms(
+            update.aiPcmChunk!,
+          ).clamp(0.2, 1.0),
+        ),
+      );
     }
 
     if (update.aiTextDelta != null && update.aiTextDelta!.isNotEmpty) {
       _currentAiBuffer.write(update.aiTextDelta);
-      final current = _currentAiBuffer.toString();
       state = state.copyWith(
-        liveSubtitle: current,
+        liveSubtitle: _currentAiBuffer.toString(),
         avatarSnapshot: state.avatarSnapshot.copyWith(
           state: AvatarVisualState.speaking,
-          aiAudioLevel: update.simulatedAiLevel ?? 0.62,
-        ),
-      );
-    } else if (update.simulatedAiLevel != null) {
-      state = state.copyWith(
-        avatarSnapshot: state.avatarSnapshot.copyWith(
-          aiAudioLevel: update.simulatedAiLevel,
         ),
       );
     }
@@ -657,14 +763,15 @@ class StageController extends Notifier<StageUiState> {
               dateKey: DailyNoteGenerator.todayDateKey(),
               styleId: settings.defaultNoteStyleId,
               avatarType: state.activeAvatar,
-              config: settings.connection,
+              config: settings.effectiveNoteConfig,
+              enablePromptCaching: settings.enablePromptCaching,
             ),
       );
     }
   }
 
   /// Immediate <150ms barge-in feedback: flushes native audio playback queue,
-  /// signals semantic-v5 `force_listen`, and snaps avatar to Interrupted -> Listening.
+  /// signals provider interrupt suppression, and snaps avatar to Interrupted -> Listening.
   Future<void> triggerBargeIn() async {
     _lastBargeInAt = DateTime.now();
     await ref.read(nativeAecBridgeProvider).flushPlaybackBuffer();
@@ -707,7 +814,18 @@ class StageController extends Notifier<StageUiState> {
     if (text.isEmpty) return;
 
     if (!state.isCallActive) {
-      await startCall(forceDemo: needsApiKeyGuide);
+      if (needsApiKeyGuide) {
+        state = state.copyWith(
+          activeNotice: StageCardNotice(
+            id: _uuid.v4(),
+            title: '请先配置 API 密钥',
+            subtitle: '在设置页填入真实密钥并拨通后，方可发送文字指令。',
+            type: StageNoticeType.error,
+          ),
+        );
+        return;
+      }
+      await startCall();
     } else if (state.avatarSnapshot.state == AvatarVisualState.speaking) {
       await triggerBargeIn();
     }
@@ -744,8 +862,24 @@ class StageController extends Notifier<StageUiState> {
       return;
     }
 
+    final activeDesc = ref
+        .read(settingsControllerProvider)
+        .activeRealtimeConfig
+        .descriptor;
+    if (!activeDesc.supportsVisionInCall) {
+      state = state.copyWith(
+        activeNotice: StageCardNotice(
+          id: _uuid.v4(),
+          title: '${activeDesc.shortName} 暂不支持通话中视频',
+          subtitle: '请在设置中切换至 Google Gemini 或 MiniCPM-o 5.5 开启实时视觉感知。',
+          type: StageNoticeType.info,
+        ),
+      );
+      return;
+    }
+
     final granted = await _requestPermissionSafely(Permission.camera);
-    if (!granted && !state.isDemoCall) {
+    if (!granted) {
       state = state.copyWith(
         activeNotice: StageCardNotice(
           id: _uuid.v4(),
@@ -790,7 +924,6 @@ class StageController extends Notifier<StageUiState> {
       _cameraController = controller;
       state = state.copyWith(isCameraEnabled: true);
     } catch (_) {
-      // Simulator / headless environment uses the visual placeholder safely.
       _cameraController = null;
     }
   }
@@ -805,17 +938,10 @@ class StageController extends Notifier<StageUiState> {
   }
 
   Future<void> _captureAndQueueFrame({bool forceHighDetail = false}) async {
-    if (_capturingCameraFrame) return;
+    if (_capturingCameraFrame || !_sessionReadyForMedia) return;
     final controller = _cameraController;
-    if (controller == null || !controller.value.isInitialized) {
-      if (state.isDemoCall) {
-        await _session?.sendAudioUnit(
-          pcm16Mono16k: Uint8List(0),
-          jpegFrameBase64: 'demo-frame-1fps',
-        );
-      }
-      return;
-    }
+    if (controller == null || !controller.value.isInitialized) return;
+
     _capturingCameraFrame = true;
     try {
       final file = await controller.takePicture();
@@ -824,7 +950,7 @@ class StageController extends Notifier<StageUiState> {
         rawBytes,
         forceHighDetail: forceHighDetail,
       );
-      if (encoded != null && state.isDemoCall) {
+      if (encoded != null) {
         await _session?.sendAudioUnit(
           pcm16Mono16k: Uint8List(0),
           jpegFrameBase64: encoded,
@@ -868,7 +994,6 @@ class StageController extends Notifier<StageUiState> {
         id: convId,
         startedAt: entry.createdAt,
         avatarType: state.activeAvatar.id,
-        isDemo: state.isDemoCall,
       );
     }
     await db.insertMessage(
@@ -888,7 +1013,7 @@ class StageController extends Notifier<StageUiState> {
       final requested = await permission.request();
       return requested.isGranted || requested.isLimited;
     } catch (_) {
-      // Headless unit/widget tests do not implement permission_handler channel.
+      // Headless widget tests do not implement permission_handler channel.
       return true;
     }
   }

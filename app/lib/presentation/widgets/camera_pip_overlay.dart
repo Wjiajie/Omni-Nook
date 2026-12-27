@@ -10,14 +10,12 @@ class CameraPipOverlay extends StatefulWidget {
   const CameraPipOverlay({
     super.key,
     required this.controller,
-    required this.isDemoPlaceholder,
     required this.onFlipCamera,
     required this.onFocusCapture,
     required this.onClose,
   });
 
   final CameraController? controller;
-  final bool isDemoPlaceholder;
   final VoidCallback onFlipCamera;
   final VoidCallback onFocusCapture;
   final VoidCallback onClose;
@@ -92,22 +90,19 @@ class _CameraPipOverlayState extends State<CameraPipOverlay> {
                       colors: <Color>[Color(0xFF1E2D45), Color(0xFF101828)],
                     ),
                   ),
-                  child: Column(
+                  child: const Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      const Icon(
+                      Icon(
                         Icons.videocam_rounded,
                         color: NookColors.listeningTeal,
                         size: 28,
                       ),
-                      const SizedBox(height: 6),
+                      SizedBox(height: 6),
                       Text(
-                        widget.isDemoPlaceholder ? '视觉感知模拟\n1fps 抽帧' : '镜头准备中',
+                        '镜头准备中',
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.white70,
-                        ),
+                        style: TextStyle(fontSize: 11, color: Colors.white70),
                       ),
                     ],
                   ),
@@ -125,9 +120,9 @@ class _CameraPipOverlayState extends State<CameraPipOverlay> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Text(
-                    '1fps',
+                    '1fps 去重',
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 9.5,
                       color: NookColors.listeningTeal,
                       fontWeight: FontWeight.w600,
                     ),

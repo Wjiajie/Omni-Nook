@@ -6,12 +6,13 @@ import 'dart:typed_data';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-import '../../domain/models/app_settings.dart';
 import '../../domain/models/call_models.dart';
+import '../../domain/models/provider_models.dart';
+import '../cache/prompt_cache_optimizer.dart';
 import '../protocol/o5_events.dart';
 import 'realtime_session_client.dart';
 
-/// Production full-duplex client targeting MiniCPM-o 5.5 (`semantic-v5` WebSocket).
+/// Full-duplex client targeting MiniCPM-o 5.5 (`semantic-v5` WebSocket).
 class SemanticV5SessionEngine implements RealtimeSessionClient {
   SemanticV5SessionEngine({
     WebSocketChannel Function(Uri uri, Map<String, dynamic> headers)?
@@ -39,7 +40,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   StreamSubscription<dynamic>? _socketSub;
   Timer? _reconnectTimer;
 
-  ModelConnectionConfig? _lastConfig;
+  ProviderProfileConfig? _lastConfig;
   List<O5SystemSegment> _lastSegments = const <O5SystemSegment>[];
   List<O5ToolDefinition> _lastTools = const <O5ToolDefinition>[];
   bool _manualDisconnect = false;
@@ -48,20 +49,37 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   int _reconnectAttempts = 0;
 
   @override
-  bool get isDemo => false;
+  AiProviderId get providerId => AiProviderId.minicpm;
+
+  @override
+  int get preferredInputSampleRate => 16000;
+
+  @override
+  int get preferredOutputSampleRate => 16000;
+
+  @override
+  int get audioUnitChunkBytes => 32000; // 1.0s @ 16kHz PCM16 mono (semantic-v5 unit)
 
   @override
   Stream<SessionInboundUpdate> get updates => _updates.stream;
 
   @override
   Future<void> connect({
-    required ModelConnectionConfig config,
-    required List<O5SystemSegment> systemSegments,
+    required ProviderProfileConfig config,
+    required StructuredPromptPayload prompt,
     required List<O5ToolDefinition> tools,
+    bool enablePromptCaching = true,
   }) async {
     _manualDisconnect = false;
     _lastConfig = config;
-    _lastSegments = systemSegments;
+    // Preserve static prefix as first segment for server-side prefix caching.
+    _lastSegments = <O5SystemSegment>[
+      O5SystemTextSegment(prompt.staticPrefix.trim()),
+      if (prompt.semiStaticContext.trim().isNotEmpty)
+        O5SystemTextSegment(prompt.semiStaticContext.trim()),
+      if (prompt.dynamicSuffix.trim().isNotEmpty)
+        O5SystemTextSegment(prompt.dynamicSuffix.trim()),
+    ];
     _lastTools = tools;
     _reconnectAttempts = 0;
     await _openSocket();
@@ -69,9 +87,8 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
 
   Future<void> _openSocket() async {
     final config = _lastConfig;
-    if (config == null) {
-      return;
-    }
+    if (config == null) return;
+
     _emit(
       SessionInboundUpdate(
         connectionState: _reconnectAttempts == 0
@@ -84,10 +101,13 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     );
 
     try {
-      final uri = Uri.parse(config.minicpmRealtimeUrl.trim());
+      final rawUrl = config.realtimeUrl.trim().isNotEmpty
+          ? config.realtimeUrl.trim()
+          : AiProviderRegistry.minicpm.defaultRealtimeUrl;
+      final uri = Uri.parse(rawUrl);
       final headers = <String, dynamic>{
-        if (config.minicpmApiKey.trim().isNotEmpty)
-          'Authorization': 'Bearer ${config.minicpmApiKey.trim()}',
+        if (config.apiKey.trim().isNotEmpty)
+          'Authorization': 'Bearer ${config.apiKey.trim()}',
         'X-Protocol-Version': 'semantic-v5',
       };
       final channel = _channelFactory(uri, headers);
@@ -98,6 +118,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
       _emit(
         const SessionInboundUpdate(
           connectionState: CallConnectionState.connected,
+          readyForMedia: true,
         ),
       );
 
@@ -128,9 +149,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   }
 
   void _handleIncoming(dynamic message) {
-    if (message is! String) {
-      return;
-    }
+    if (message is! String) return;
     try {
       final event = O5ServerEvent.parseRaw(message);
       switch (event) {
@@ -138,6 +157,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
           _emit(
             const SessionInboundUpdate(
               connectionState: CallConnectionState.connected,
+              readyForMedia: true,
             ),
           );
         case O5ResponseSpokenDeltaEvent():
@@ -175,9 +195,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   }
 
   void _scheduleReconnect(String reason) {
-    if (_manualDisconnect) {
-      return;
-    }
+    if (_manualDisconnect) return;
     _reconnectAttempts += 1;
     if (_reconnectAttempts > 5) {
       _emit(
@@ -206,9 +224,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     String? jpegFrameBase64,
   }) async {
     final sink = _channel?.sink;
-    if (sink == null) {
-      return;
-    }
+    if (sink == null) return;
     _unitSeq += 1;
     final shouldForceListen = forceListen || _pendingForceListen;
     _pendingForceListen = false;
@@ -224,13 +240,8 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   @override
   Future<void> sendTextMessage(String text) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) {
-      return;
-    }
     final sink = _channel?.sink;
-    if (sink == null) {
-      return;
-    }
+    if (trimmed.isEmpty || sink == null) return;
     final event = O5InputStandaloneEvent(
       text: trimmed,
       origin: O5StandaloneOrigin.typed,
@@ -244,9 +255,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     required String result,
   }) async {
     final sink = _channel?.sink;
-    if (sink == null) {
-      return;
-    }
+    if (sink == null) return;
     final event = O5InputToolResultEvent(
       toolCallId: toolCallId,
       result: result,
@@ -256,7 +265,6 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
 
   @override
   Future<void> triggerBargeIn() async {
-    // Per o5-events.ts: semantic-v5 interrupt is sent as `force_listen: true` on next unit.
     _pendingForceListen = true;
   }
 

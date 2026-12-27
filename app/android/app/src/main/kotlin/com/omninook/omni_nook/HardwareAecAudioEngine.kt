@@ -52,7 +52,11 @@ class HardwareAecAudioEngine(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun start(sampleRate: Int = 16000, speakerphone: Boolean = true): Boolean {
+    fun start(
+        inputSampleRate: Int = 16000,
+        playbackSampleRate: Int = 24000,
+        speakerphone: Boolean = true,
+    ): Boolean {
         if (isRunning.get()) {
             return true
         }
@@ -65,14 +69,14 @@ class HardwareAecAudioEngine(private val context: Context) {
             manager.isSpeakerphoneOn = speakerphone
 
             val minRecordBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
+                inputSampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(sampleRate / 10 * 2)
+            ).coerceAtLeast(inputSampleRate / 10 * 2)
 
             val recorder = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate,
+                inputSampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 minRecordBuf * 2,
@@ -103,10 +107,10 @@ class HardwareAecAudioEngine(private val context: Context) {
             }
 
             val minPlayBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
+                playbackSampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(sampleRate / 10 * 2)
+            ).coerceAtLeast(playbackSampleRate / 10 * 2)
 
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -118,7 +122,7 @@ class HardwareAecAudioEngine(private val context: Context) {
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
+                        .setSampleRate(playbackSampleRate)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build(),
                 )
@@ -134,7 +138,7 @@ class HardwareAecAudioEngine(private val context: Context) {
             recorder.startRecording()
             track.play()
 
-            val frameSizeBytes = (sampleRate / 25) * 2 // 40ms frames
+            val frameSizeBytes = (inputSampleRate / 25) * 2 // 40ms frames
             recordThread = Thread {
                 val readBuffer = ByteArray(frameSizeBytes)
                 while (isRunning.get()) {

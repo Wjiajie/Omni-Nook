@@ -1,11 +1,14 @@
+import '../core/cache/prompt_cache_optimizer.dart';
 import '../core/protocol/o5_events.dart';
 import '../core/slots/phase2_slots.dart';
 import '../domain/models/app_settings.dart';
 import '../domain/models/avatar_models.dart';
 import '../storage/app_database.dart';
 
-/// Assembles cold/warm layered foreground context (`docs/04-duflex-reference-guide.md`
-/// & `CPM-o Desktop` `foreground-memory.md`) when dialing a full-duplex call.
+/// Assembles cold/warm layered foreground context in cache-optimal order:
+/// 1. Invariant DuFlex persona rules (`staticPrefix`, zero timestamps/UUIDs)
+/// 2. Recent 3-day daily note summaries (`semiStaticContext`)
+/// 3. Dynamic active avatar / extra provider context (`dynamicSuffix`)
 class ForegroundMemoryAssembler {
   ForegroundMemoryAssembler({
     required AppDatabase database,
@@ -15,52 +18,50 @@ class ForegroundMemoryAssembler {
   final AppDatabase _db;
   final List<ContextProvider> extraProviders;
 
-  Future<List<O5SystemSegment>> buildSystemSegments({
-    required AvatarSkinType activeAvatar,
-    required AppSettings settings,
-  }) async {
-    final recentNotes = await _db.getRecentDailyNotes(limit: 3);
-    final voicePreset = VoicePreset.builtins.firstWhere(
-      (v) => v.id == settings.voicePresetId,
-      orElse: () => VoicePreset.builtins.first,
-    );
-
-    final personaPrompt =
-        '''
-你是 Omni-Nook 的全双工语音陪伴伙伴（当前虚拟形象：${activeAvatar.displayName}，音色风格：${voicePreset.name}）。
+  /// Invariant prefix shared byte-for-byte across calls for KV cache efficiency.
+  static const String _staticPersonaPrefix = '''
+你是 Omni-Nook 的全双工语音陪伴伙伴。
 请严格遵守 DuFlex 语音陪伴分寸感原则：
 1. 口语化短句回应：每轮回复优先 1~3 句自然口语，像真人朋友打电话一样轻松有温度，绝不用“第一、第二、第三”的播音腔列表。
 2. 尊重插话与沉默：用户随时插话时立刻让出话语权；用户短暂思考沉默时保持安静陪伴，不频繁催促。
 3. 长文视觉化：若用户要求整理今日总结，只需口头轻声确认一句话并触发 `generate_daily_note` 工具，绝不逐字朗读长文。
 ''';
 
-    final segments = <O5SystemSegment>[
-      O5SystemTextSegment(personaPrompt.trim()),
-    ];
+  Future<StructuredPromptPayload> buildStructuredPrompt({
+    required AvatarSkinType activeAvatar,
+    required AppSettings settings,
+  }) async {
+    final recentNotes = await _db.getRecentDailyNotes(limit: 3);
+    final voicePreset = settings.activeRealtimeConfig.realtimeVoice;
 
+    final memoryBuffer = StringBuffer();
     if (recentNotes.isNotEmpty) {
-      final memoryBuffer = StringBuffer(
-        '以下是用户最近 3 天的每日笔记浓缩记忆（仅作自然上下文，不必刻意复述）：\n',
-      );
-      for (final note in recentNotes) {
+      memoryBuffer.writeln('以下是用户最近 3 天的每日笔记浓缩记忆（仅作自然上下文，不必刻意复述）：');
+      // Reverse to oldest -> newest so historical prefix remains stable as days append.
+      for (final note in recentNotes.reversed) {
         final summary = note.summaryShort.trim().isNotEmpty
             ? note.summaryShort.trim()
             : note.title;
         memoryBuffer.writeln('- [${note.dateKey}] ${note.title}：$summary');
       }
-      segments.add(O5SystemTextSegment(memoryBuffer.toString().trim()));
     }
 
+    final dynamicBuffer = StringBuffer(
+      '当前虚拟形象：${activeAvatar.displayName}'
+      '${voicePreset.isNotEmpty ? "，音色：$voicePreset" : ""}。',
+    );
     for (final provider in extraProviders) {
       final fragment = await provider.collect();
       if (fragment != null && fragment.content.trim().isNotEmpty) {
-        segments.add(
-          O5SystemTextSegment('[${fragment.label}] ${fragment.content.trim()}'),
-        );
+        dynamicBuffer.write('\n[${fragment.label}] ${fragment.content.trim()}');
       }
     }
 
-    return segments;
+    return StructuredPromptPayload(
+      staticPrefix: _staticPersonaPrefix.trim(),
+      semiStaticContext: memoryBuffer.toString().trim(),
+      dynamicSuffix: dynamicBuffer.toString().trim(),
+    );
   }
 
   List<O5ToolDefinition> buildSessionTools() {

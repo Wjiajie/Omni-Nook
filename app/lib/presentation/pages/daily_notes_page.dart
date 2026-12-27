@@ -45,15 +45,22 @@ class _DailyNotesPageState extends ConsumerState<DailyNotesPage> {
             dateKey: targetDate,
             styleId: targetStyle,
             avatarType: stage.activeAvatar,
-            config: settings.connection,
+            config: settings.effectiveNoteConfig,
+            enablePromptCaching: settings.enablePromptCaching,
           );
+      if (result.cacheMetrics != null) {
+        ref
+            .read(lastCacheMetricsProvider.notifier)
+            .record(result.cacheMetrics!);
+      }
       if (!mounted) return;
+      final cacheHint = result.cacheMetrics != null
+          ? '\n${result.cacheMetrics!.toReadableSummary()}'
+          : '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            result.usedRemoteLlm
-                ? '已通过云端大模型生成《${result.title}》'
-                : '已在本地生成示例小结《${result.title}》（配置总结模型 Key 后可由云端大模型深度润色）',
+            '已通过 ${result.providerDisplayName} 生成《${result.title}》$cacheHint',
           ),
         ),
       );
