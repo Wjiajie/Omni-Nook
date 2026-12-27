@@ -350,7 +350,7 @@ class _DailyNotesPageState extends ConsumerState<DailyNotesPage> {
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            '整理引擎：${noteConfig.descriptor.shortName} · ${noteConfig.llmModel}',
+                            '${noteConfig.descriptor.shortName} · ${noteConfig.llmModel}',
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,

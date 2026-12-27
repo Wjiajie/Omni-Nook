@@ -67,39 +67,41 @@ void main() {
   // Organic fluid deformation driven by FBM + voice levels
   float flow = fbm(spunUv * (2.6 + isThinking * 1.3) + vec2(t * 0.45, -t * 0.32));
   float flow2 = fbm(spunUv * 4.2 - vec2(t * 0.55, t * 0.38) + flow * 1.2);
+  float swirlRibbon = smoothstep(0.32, 0.78, fbm(spunUv * 3.4 + vec2(-t * 0.4, t * 0.5) + flow));
 
   // Radius breathing / listening focus / speaking expansion / interrupt contraction
-  float baseRadius = 0.26;
-  baseRadius += sin(uTime * 1.6) * 0.014 * (isIdle + isBgWorking);
-  baseRadius -= 0.022 * isListening;
-  baseRadius += uUserLevel * 0.040 * isListening;
-  baseRadius += uAiLevel * 0.085 * isSpeaking;
-  baseRadius -= uInterruptPulse * 0.065;
+  float baseRadius = 0.255;
+  baseRadius += sin(uTime * 1.6) * 0.012 * (isIdle + isBgWorking);
+  baseRadius -= 0.020 * isListening;
+  baseRadius += uUserLevel * 0.036 * isListening;
+  baseRadius += uAiLevel * 0.072 * isSpeaking;
+  baseRadius -= uInterruptPulse * 0.058;
 
-  float organicEdge = (flow - 0.5) * (0.045 + uAiLevel * 0.065 * isSpeaking + isThinking * 0.055);
-  float harmonicWave = sin(angle * 4.0 + uTime * 3.8) * 0.012 * (uAiLevel * isSpeaking + uUserLevel * isListening);
+  float organicEdge = (flow - 0.5) * (0.042 + uAiLevel * 0.055 * isSpeaking + isThinking * 0.050);
+  float harmonicWave = sin(angle * 4.0 + uTime * 3.8) * 0.010 * (uAiLevel * isSpeaking + uUserLevel * isListening);
   float deformedDist = dist - (baseRadius + organicEdge + harmonicWave);
 
-  // Soft volumetric orb core + inner plasma ribbons
-  float orbMask = smoothstep(0.09, -0.06, deformedDist);
-  float innerGlow = exp(-max(deformedDist + 0.06, 0.0) * 9.5);
-  float outerAura = exp(-max(deformedDist, 0.0) * 4.2) * (0.55 + uAiLevel * 0.45 * isSpeaking + uUserLevel * 0.30 * isListening);
+  // Soft volumetric orb body + smooth outer glow that fully reaches 0 before square canvas bounds
+  float edgeFade = smoothstep(0.49, 0.31, dist);
+  float orbMask = smoothstep(0.035, -0.045, deformedDist);
+  float innerGlow = smoothstep(baseRadius * 1.05, 0.0, dist);
+  float outerAura = exp(-max(deformedDist, 0.0) * 11.0) * (0.36 + uAiLevel * 0.28 * isSpeaking + uUserLevel * 0.20 * isListening) * edgeFade;
 
-  // State-specific palette (warm sanctuary aesthetic)
-  vec3 idleA = vec3(0.24, 0.66, 0.78);
-  vec3 idleB = vec3(0.95, 0.66, 0.46);
+  // Rich, saturated state palettes (straight RGB — never blown out to flat white)
+  vec3 idleA = vec3(0.14, 0.62, 0.76);
+  vec3 idleB = vec3(0.92, 0.56, 0.34);
 
-  vec3 listenA = vec3(0.16, 0.80, 0.72);
-  vec3 listenB = vec3(0.36, 0.58, 0.98);
+  vec3 listenA = vec3(0.10, 0.72, 0.64);
+  vec3 listenB = vec3(0.24, 0.50, 0.92);
 
-  vec3 thinkA = vec3(0.56, 0.44, 0.98);
-  vec3 thinkB = vec3(0.22, 0.84, 0.90);
+  vec3 thinkA = vec3(0.48, 0.34, 0.94);
+  vec3 thinkB = vec3(0.14, 0.76, 0.84);
 
-  vec3 speakA = vec3(1.00, 0.58, 0.38);
-  vec3 speakB = vec3(0.96, 0.34, 0.64);
+  vec3 speakA = vec3(0.96, 0.44, 0.30);
+  vec3 speakB = vec3(0.90, 0.28, 0.58);
 
-  vec3 intA = vec3(1.00, 0.76, 0.32);
-  vec3 intB = vec3(0.24, 0.88, 0.78);
+  vec3 intA = vec3(0.96, 0.66, 0.20);
+  vec3 intB = vec3(0.14, 0.78, 0.68);
 
   vec3 colorA = idleA * (isIdle + isBgWorking) +
                 listenA * isListening +
@@ -112,35 +114,42 @@ void main() {
                 speakB * isSpeaking +
                 intB * isInterrupted;
 
-  vec3 fluidColor = mix(colorA, colorB, clamp(flow2 * 1.25, 0.0, 1.0));
-  vec3 highlight = vec3(1.0, 0.97, 0.94) * pow(clamp(1.0 - dist * 2.1 + flow * 0.35, 0.0, 1.0), 3.0) * 0.42;
+  // Layered straight RGB inside the orb preserves translucent fluid ribbons
+  vec3 orbColor = mix(colorA, colorB, clamp(flow2 * 1.15, 0.0, 1.0));
+  orbColor = mix(orbColor, mix(colorB, vec3(0.98, 0.95, 0.90), 0.35), swirlRibbon * 0.45);
+  float specular = pow(clamp(1.0 - length(uv - vec2(-0.08, -0.09)) * 3.4, 0.0, 1.0), 2.5) * 0.38;
+  orbColor = clamp(orbColor + vec3(1.0, 0.98, 0.94) * specular * innerGlow, 0.0, 1.0);
 
-  // Concentric listening ripples driven by userAudioLevel
+  // Subtle concentric listening ripples
   float rippleFactor = isListening + isInterrupted * 0.8;
   float rippleWave = sin((dist - uTime * 0.48) * 38.0) * 0.5 + 0.5;
-  float rippleBand = smoothstep(baseRadius + 0.01, baseRadius + 0.05, dist) *
-                     smoothstep(baseRadius + 0.24, baseRadius + 0.05, dist);
-  float ripple = rippleWave * rippleBand * rippleFactor * (0.18 + uUserLevel * 0.75);
+  float rippleBand = smoothstep(baseRadius + 0.015, baseRadius + 0.05, dist) *
+                     smoothstep(0.45, baseRadius + 0.05, dist);
+  float rippleAlpha = rippleWave * rippleBand * rippleFactor * (0.18 + uUserLevel * 0.55) * edgeFade;
 
   // Speaking radial energy ring
-  float speakRing = exp(-abs(dist - (baseRadius + 0.055 + uAiLevel * 0.04)) * 36.0) *
-                    isSpeaking * (0.25 + uAiLevel * 0.75);
+  float speakRingAlpha = exp(-abs(dist - (baseRadius + 0.05 + uAiLevel * 0.035)) * 42.0) *
+                         isSpeaking * (0.22 + uAiLevel * 0.55) * edgeFade;
 
   // Background note-writing orbiting light particle
   float orbitStrength = max(isBgWorking, uBgOrbit);
   float orbitAngle = uTime * 1.15;
-  vec2 orbitPos = vec2(cos(orbitAngle), sin(orbitAngle)) * (baseRadius + 0.14);
+  vec2 orbitPos = vec2(cos(orbitAngle), sin(orbitAngle)) * (baseRadius + 0.13);
   float orbitDist = length(uv - orbitPos);
-  float orbitParticle = exp(-orbitDist * 26.0) * orbitStrength * 1.25;
-  float orbitTrail = exp(-abs(dist - (baseRadius + 0.14)) * 90.0) * orbitStrength * 0.16;
+  float orbitAlpha = clamp(
+    (exp(-orbitDist * 28.0) * 0.95 + exp(-abs(dist - (baseRadius + 0.13)) * 90.0) * 0.18) *
+    orbitStrength * edgeFade,
+    0.0,
+    1.0
+  );
 
-  vec3 col = fluidColor * (orbMask * 0.92 + innerGlow * 0.55 + outerAura * 0.65);
-  col += highlight * orbMask;
-  col += mix(listenA, vec3(0.85, 0.98, 1.0), 0.4) * ripple;
-  col += mix(speakA, vec3(1.0, 0.92, 0.85), 0.5) * speakRing;
-  col += vec3(1.0, 0.88, 0.58) * (orbitParticle + orbitTrail);
+  // Clean straight-alpha composition -> single premultiply (zero dark muddy halo & zero box edge)
+  vec3 finalColor = mix(mix(colorA, colorB, 0.45), orbColor, clamp(orbMask + innerGlow * 0.3, 0.0, 1.0));
+  finalColor = mix(finalColor, mix(listenA, vec3(0.85, 0.98, 1.0), 0.35), rippleAlpha * 0.8);
+  finalColor = mix(finalColor, mix(speakA, vec3(1.0, 0.92, 0.84), 0.4), speakRingAlpha * 0.8);
+  finalColor = mix(finalColor, vec3(1.0, 0.86, 0.48), orbitAlpha);
 
-  float alpha = clamp(orbMask + outerAura * 0.82 + ripple * 0.7 + speakRing * 0.8 + orbitParticle + orbitTrail, 0.0, 1.0);
-  // Premultiplied output for clean Flutter Canvas compositing
-  fragColor = vec4(col * alpha, alpha);
+  float finalAlpha = clamp(max(orbMask, max(outerAura, max(rippleAlpha, max(speakRingAlpha, orbitAlpha)))), 0.0, 1.0);
+  // Premultiplied alpha output once and only once
+  fragColor = vec4(finalColor * finalAlpha, finalAlpha);
 }
