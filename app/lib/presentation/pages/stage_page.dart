@@ -1,5 +1,5 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../domain/models/avatar_models.dart';
 import '../../domain/models/call_models.dart';
@@ -14,7 +14,6 @@ import 'daily_notes_page.dart';
 import 'settings_page.dart';
 
 /// Page 1: Voice-First Stage Home (`docs/03-ui-ux-design.md` §3).
-/// No permanent chat bubbles or fixed keyboard — center 65% belongs to the living companion.
 class StagePage extends ConsumerWidget {
   const StagePage({super.key});
 
@@ -64,18 +63,19 @@ class StagePage extends ConsumerWidget {
     }
 
     if (controller.needsApiKeyGuide) {
+      final activeProvider = ref
+          .read(settingsControllerProvider)
+          .activeRealtimeConfig
+          .descriptor;
       showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         builder: (BuildContext sheetContext) => ApiKeyGuideSheet(
+          provider: activeProvider,
           onGoToSettings: () {
             Navigator.of(sheetContext).pop();
             _openSettings(context);
-          },
-          onStartDemoMode: () {
-            Navigator.of(sheetContext).pop();
-            controller.startCall(forceDemo: true);
           },
         ),
       );
@@ -90,6 +90,7 @@ class StagePage extends ConsumerWidget {
     final stage = ref.watch(stageControllerProvider);
     final settings = ref.watch(settingsControllerProvider);
     final controller = ref.read(stageControllerProvider.notifier);
+    final providerDesc = settings.activeRealtimeConfig.descriptor;
 
     return Scaffold(
       body: GestureDetector(
@@ -144,11 +145,12 @@ class StagePage extends ConsumerWidget {
                       ),
                     ),
 
-                    // ── Subtle Call Status & Audio Route Chip ───────────────
+                    // ── Subtle Call Status, Provider & Audio Route Chip ─────
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: _CallStatusPill(
                         stage: stage,
+                        providerShortName: providerDesc.shortName,
                         onToggleSpeaker: stage.isCallActive
                             ? controller.toggleSpeakerphone
                             : null,
@@ -210,8 +212,9 @@ class StagePage extends ConsumerWidget {
                                         ? (stage.avatarSnapshot.state ==
                                                   AvatarVisualState.speaking
                                               ? '轻点形象或随时开口即可打断'
-                                              : '正在全双工在线倾听 · ${stage.aecHardwareActive ? "硬件 AEC 已开启" : "仿真音频"}')
-                                        : '像给挚友打电话一样，按下通话键开始聊天',
+                                              : '硬件 AEC 已开启'
+                                                    '${settings.enableSilenceGate && stage.silenceSavingsPercent > 0 ? " · 静音省流 ${stage.silenceSavingsPercent}%" : ""}')
+                                        : '当前引擎：${providerDesc.displayName} · 按下拨通开始聊天',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       fontSize: 13,
@@ -307,8 +310,6 @@ class StagePage extends ConsumerWidget {
                 if (stage.isCameraEnabled)
                   CameraPipOverlay(
                     controller: controller.cameraController,
-                    isDemoPlaceholder:
-                        stage.isDemoCall || controller.cameraController == null,
                     onFlipCamera: controller.flipCamera,
                     onFocusCapture: controller.requestHighDetailCameraFrame,
                     onClose: controller.toggleCamera,
@@ -463,9 +464,14 @@ class _AvatarSwitchPill extends StatelessWidget {
 }
 
 class _CallStatusPill extends StatelessWidget {
-  const _CallStatusPill({required this.stage, this.onToggleSpeaker});
+  const _CallStatusPill({
+    required this.stage,
+    required this.providerShortName,
+    this.onToggleSpeaker,
+  });
 
   final StageUiState stage;
+  final String providerShortName;
   final VoidCallback? onToggleSpeaker;
 
   @override
@@ -502,10 +508,10 @@ class _CallStatusPill extends StatelessWidget {
               const SizedBox(width: 7),
               Text(
                 stage.isCallActive
-                    ? '${stage.avatarSnapshot.state.label}${stage.isDemoCall ? " · 演示模式" : ""}'
+                    ? '${stage.avatarSnapshot.state.label} · $providerShortName'
                     : (stage.avatarSnapshot.isBackgroundWorking
                           ? '后台整理每日笔记中…'
-                          : 'Omni-Nook · 待机陪伴'),
+                          : 'Omni-Nook · $providerShortName'),
                 style: TextStyle(
                   fontSize: 12,
                   color: Colors.white.withValues(alpha: 0.78),

@@ -29,9 +29,18 @@ import UIKit
       switch call.method {
       case "startCallAudio":
         let args = call.arguments as? [String: Any]
-        let sampleRate = args?["sampleRate"] as? Double ?? 16000.0
+        let inputSampleRate = args?["inputSampleRate"] as? Double
+          ?? args?["sampleRate"] as? Double
+          ?? 16000.0
+        let playbackSampleRate = args?["playbackSampleRate"] as? Double ?? 24000.0
         let speakerphone = args?["speakerphone"] as? Bool ?? true
-        result(self.audioEngine.start(targetSampleRate: sampleRate, speakerphone: speakerphone))
+        result(
+          self.audioEngine.start(
+            inputSampleRate: inputSampleRate,
+            playbackSampleRate: playbackSampleRate,
+            speakerphone: speakerphone
+          )
+        )
       case "enqueuePlaybackPcm":
         if let args = call.arguments as? [String: Any],
            let typed = args["pcm"] as? FlutterStandardTypedData {
@@ -75,7 +84,6 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
   private var eventSink: FlutterEventSink?
   private var isRunning = false
   private var isMuted = false
-  private var targetSampleRate: Double = 16000.0
   private var latestAiRms: Double = 0.0
   private var playbackFormat: AVAudioFormat?
   private var converter: AVAudioConverter?
@@ -94,11 +102,14 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
     return nil
   }
 
-  func start(targetSampleRate: Double = 16000.0, speakerphone: Bool = true) -> Bool {
+  func start(
+    inputSampleRate: Double = 16000.0,
+    playbackSampleRate: Double = 24000.0,
+    speakerphone: Bool = true
+  ) -> Bool {
     if isRunning {
       return true
     }
-    self.targetSampleRate = targetSampleRate
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(
@@ -106,7 +117,7 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
         mode: .voiceChat,
         options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
       )
-      try session.setPreferredSampleRate(targetSampleRate)
+      try session.setPreferredSampleRate(playbackSampleRate)
       try session.setPreferredIOBufferDuration(0.02)
       try session.setActive(true)
       if speakerphone {
@@ -124,28 +135,34 @@ final class HardwareAecAudioEngine: NSObject, FlutterStreamHandler {
         aecActive = false
       }
 
-      guard let targetFormat = AVAudioFormat(
+      guard let uplinkFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16,
-        sampleRate: targetSampleRate,
+        sampleRate: inputSampleRate,
+        channels: 1,
+        interleaved: true
+      ), let downlinkFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: playbackSampleRate,
         channels: 1,
         interleaved: true
       ) else {
         return false
       }
-      playbackFormat = targetFormat
+      playbackFormat = downlinkFormat
 
       if !engine.attachedNodes.contains(playerNode) {
         engine.attach(playerNode)
       }
-      engine.connect(playerNode, to: engine.mainMixerNode, format: targetFormat)
+      engine.disconnectNodeOutput(playerNode)
+      engine.connect(playerNode, to: engine.mainMixerNode, format: downlinkFormat)
 
       let inputFormat = inputNode.outputFormat(forBus: 0)
-      converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+      converter = AVAudioConverter(from: inputFormat, to: uplinkFormat)
 
       inputNode.removeTap(onBus: 0)
       inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
         guard let self = self, self.isRunning else { return }
-        self.handleCapturedBuffer(buffer, targetFormat: targetFormat, aecActive: aecActive)
+        self.handleCapturedBuffer(buffer, targetFormat: uplinkFormat, aecActive: aecActive)
       }
 
       engine.prepare()

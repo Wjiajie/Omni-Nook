@@ -64,19 +64,6 @@ class $ConversationsTable extends Conversations
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
-  static const VerificationMeta _isDemoMeta = const VerificationMeta('isDemo');
-  @override
-  late final GeneratedColumn<bool> isDemo = GeneratedColumn<bool>(
-    'is_demo',
-    aliasedName,
-    false,
-    type: DriftSqlType.bool,
-    requiredDuringInsert: false,
-    defaultConstraints: GeneratedColumn.constraintIsAlways(
-      'CHECK ("is_demo" IN (0, 1))',
-    ),
-    defaultValue: const Constant(false),
-  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -84,7 +71,6 @@ class $ConversationsTable extends Conversations
     endedAt,
     avatarType,
     durationSec,
-    isDemo,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -132,12 +118,6 @@ class $ConversationsTable extends Conversations
         ),
       );
     }
-    if (data.containsKey('is_demo')) {
-      context.handle(
-        _isDemoMeta,
-        isDemo.isAcceptableOrUnknown(data['is_demo']!, _isDemoMeta),
-      );
-    }
     return context;
   }
 
@@ -167,10 +147,6 @@ class $ConversationsTable extends Conversations
         DriftSqlType.int,
         data['${effectivePrefix}duration_sec'],
       )!,
-      isDemo: attachedDatabase.typeMapping.read(
-        DriftSqlType.bool,
-        data['${effectivePrefix}is_demo'],
-      )!,
     );
   }
 
@@ -186,14 +162,12 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   final DateTime? endedAt;
   final String avatarType;
   final int durationSec;
-  final bool isDemo;
   const Conversation({
     required this.id,
     required this.startedAt,
     this.endedAt,
     required this.avatarType,
     required this.durationSec,
-    required this.isDemo,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -205,7 +179,6 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     }
     map['avatar_type'] = Variable<String>(avatarType);
     map['duration_sec'] = Variable<int>(durationSec);
-    map['is_demo'] = Variable<bool>(isDemo);
     return map;
   }
 
@@ -218,7 +191,6 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           : Value(endedAt),
       avatarType: Value(avatarType),
       durationSec: Value(durationSec),
-      isDemo: Value(isDemo),
     );
   }
 
@@ -233,7 +205,6 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       endedAt: serializer.fromJson<DateTime?>(json['endedAt']),
       avatarType: serializer.fromJson<String>(json['avatarType']),
       durationSec: serializer.fromJson<int>(json['durationSec']),
-      isDemo: serializer.fromJson<bool>(json['isDemo']),
     );
   }
   @override
@@ -245,7 +216,6 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       'endedAt': serializer.toJson<DateTime?>(endedAt),
       'avatarType': serializer.toJson<String>(avatarType),
       'durationSec': serializer.toJson<int>(durationSec),
-      'isDemo': serializer.toJson<bool>(isDemo),
     };
   }
 
@@ -255,14 +225,12 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     Value<DateTime?> endedAt = const Value.absent(),
     String? avatarType,
     int? durationSec,
-    bool? isDemo,
   }) => Conversation(
     id: id ?? this.id,
     startedAt: startedAt ?? this.startedAt,
     endedAt: endedAt.present ? endedAt.value : this.endedAt,
     avatarType: avatarType ?? this.avatarType,
     durationSec: durationSec ?? this.durationSec,
-    isDemo: isDemo ?? this.isDemo,
   );
   Conversation copyWithCompanion(ConversationsCompanion data) {
     return Conversation(
@@ -275,7 +243,6 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       durationSec: data.durationSec.present
           ? data.durationSec.value
           : this.durationSec,
-      isDemo: data.isDemo.present ? data.isDemo.value : this.isDemo,
     );
   }
 
@@ -286,15 +253,14 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ..write('startedAt: $startedAt, ')
           ..write('endedAt: $endedAt, ')
           ..write('avatarType: $avatarType, ')
-          ..write('durationSec: $durationSec, ')
-          ..write('isDemo: $isDemo')
+          ..write('durationSec: $durationSec')
           ..write(')'))
         .toString();
   }
 
   @override
   int get hashCode =>
-      Object.hash(id, startedAt, endedAt, avatarType, durationSec, isDemo);
+      Object.hash(id, startedAt, endedAt, avatarType, durationSec);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -303,8 +269,7 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           other.startedAt == this.startedAt &&
           other.endedAt == this.endedAt &&
           other.avatarType == this.avatarType &&
-          other.durationSec == this.durationSec &&
-          other.isDemo == this.isDemo);
+          other.durationSec == this.durationSec);
 }
 
 class ConversationsCompanion extends UpdateCompanion<Conversation> {
@@ -313,7 +278,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
   final Value<DateTime?> endedAt;
   final Value<String> avatarType;
   final Value<int> durationSec;
-  final Value<bool> isDemo;
   final Value<int> rowid;
   const ConversationsCompanion({
     this.id = const Value.absent(),
@@ -321,7 +285,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.endedAt = const Value.absent(),
     this.avatarType = const Value.absent(),
     this.durationSec = const Value.absent(),
-    this.isDemo = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ConversationsCompanion.insert({
@@ -330,7 +293,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.endedAt = const Value.absent(),
     this.avatarType = const Value.absent(),
     this.durationSec = const Value.absent(),
-    this.isDemo = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        startedAt = Value(startedAt);
@@ -340,7 +302,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Expression<DateTime>? endedAt,
     Expression<String>? avatarType,
     Expression<int>? durationSec,
-    Expression<bool>? isDemo,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -349,7 +310,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       if (endedAt != null) 'ended_at': endedAt,
       if (avatarType != null) 'avatar_type': avatarType,
       if (durationSec != null) 'duration_sec': durationSec,
-      if (isDemo != null) 'is_demo': isDemo,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -360,7 +320,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Value<DateTime?>? endedAt,
     Value<String>? avatarType,
     Value<int>? durationSec,
-    Value<bool>? isDemo,
     Value<int>? rowid,
   }) {
     return ConversationsCompanion(
@@ -369,7 +328,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       endedAt: endedAt ?? this.endedAt,
       avatarType: avatarType ?? this.avatarType,
       durationSec: durationSec ?? this.durationSec,
-      isDemo: isDemo ?? this.isDemo,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -392,9 +350,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     if (durationSec.present) {
       map['duration_sec'] = Variable<int>(durationSec.value);
     }
-    if (isDemo.present) {
-      map['is_demo'] = Variable<bool>(isDemo.value);
-    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -409,7 +364,6 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
           ..write('endedAt: $endedAt, ')
           ..write('avatarType: $avatarType, ')
           ..write('durationSec: $durationSec, ')
-          ..write('isDemo: $isDemo, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1760,7 +1714,6 @@ typedef $$ConversationsTableCreateCompanionBuilder =
       Value<DateTime?> endedAt,
       Value<String> avatarType,
       Value<int> durationSec,
-      Value<bool> isDemo,
       Value<int> rowid,
     });
 typedef $$ConversationsTableUpdateCompanionBuilder =
@@ -1770,7 +1723,6 @@ typedef $$ConversationsTableUpdateCompanionBuilder =
       Value<DateTime?> endedAt,
       Value<String> avatarType,
       Value<int> durationSec,
-      Value<bool> isDemo,
       Value<int> rowid,
     });
 
@@ -1836,11 +1788,6 @@ class $$ConversationsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<bool> get isDemo => $composableBuilder(
-    column: $table.isDemo,
-    builder: (column) => ColumnFilters(column),
-  );
-
   Expression<bool> messagesRefs(
     Expression<bool> Function($$MessagesTableFilterComposer f) f,
   ) {
@@ -1900,11 +1847,6 @@ class $$ConversationsTableOrderingComposer
     column: $table.durationSec,
     builder: (column) => ColumnOrderings(column),
   );
-
-  ColumnOrderings<bool> get isDemo => $composableBuilder(
-    column: $table.isDemo,
-    builder: (column) => ColumnOrderings(column),
-  );
 }
 
 class $$ConversationsTableAnnotationComposer
@@ -1934,9 +1876,6 @@ class $$ConversationsTableAnnotationComposer
     column: $table.durationSec,
     builder: (column) => column,
   );
-
-  GeneratedColumn<bool> get isDemo =>
-      $composableBuilder(column: $table.isDemo, builder: (column) => column);
 
   Expression<T> messagesRefs<T extends Object>(
     Expression<T> Function($$MessagesTableAnnotationComposer a) f,
@@ -1997,7 +1936,6 @@ class $$ConversationsTableTableManager
                 Value<DateTime?> endedAt = const Value.absent(),
                 Value<String> avatarType = const Value.absent(),
                 Value<int> durationSec = const Value.absent(),
-                Value<bool> isDemo = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ConversationsCompanion(
                 id: id,
@@ -2005,7 +1943,6 @@ class $$ConversationsTableTableManager
                 endedAt: endedAt,
                 avatarType: avatarType,
                 durationSec: durationSec,
-                isDemo: isDemo,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2015,7 +1952,6 @@ class $$ConversationsTableTableManager
                 Value<DateTime?> endedAt = const Value.absent(),
                 Value<String> avatarType = const Value.absent(),
                 Value<int> durationSec = const Value.absent(),
-                Value<bool> isDemo = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ConversationsCompanion.insert(
                 id: id,
@@ -2023,7 +1959,6 @@ class $$ConversationsTableTableManager
                 endedAt: endedAt,
                 avatarType: avatarType,
                 durationSec: durationSec,
-                isDemo: isDemo,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

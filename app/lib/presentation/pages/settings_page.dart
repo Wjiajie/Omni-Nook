@@ -2,15 +2,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../../domain/models/app_settings.dart';
 import '../../domain/models/avatar_models.dart';
+import '../../domain/models/provider_models.dart';
 import '../../storage/app_database.dart';
 import '../providers/app_providers.dart';
 import '../theme/nook_theme.dart';
 
-/// Page 3: Grouped Settings (`docs/03-ui-ux-design.md` §3).
-/// Companion customization, note preferences, model API Keys (Keychain/Keystore),
-/// connectivity testing, and local data export/clear.
+/// Page 3: Extensible Multi-Provider Settings (`docs/03-ui-ux-design.md` §3).
+/// - Defaults to sharing one API provider for both realtime voice & daily notes.
+/// - Optionally unlocks an independent provider/model for daily notes.
+/// - Surfaces shared prompt-caching & silence-gate cost controls + live hit-rate metrics.
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
@@ -19,27 +20,53 @@ class SettingsPage extends ConsumerStatefulWidget {
 }
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
-  late final TextEditingController _rtUrlCtrl;
-  late final TextEditingController _rtKeyCtrl;
-  late final TextEditingController _refVoiceCtrl;
-  late final TextEditingController _sumUrlCtrl;
-  late final TextEditingController _sumKeyCtrl;
-  late final TextEditingController _sumModelCtrl;
+  final TextEditingController _rtUrlCtrl = TextEditingController();
+  final TextEditingController _rtModelCtrl = TextEditingController();
+  final TextEditingController _rtKeyCtrl = TextEditingController();
+  final TextEditingController _rtAppIdCtrl = TextEditingController();
+  final TextEditingController _rtAccessKeyCtrl = TextEditingController();
+  final TextEditingController _rtResourceIdCtrl = TextEditingController();
+  final TextEditingController _refVoiceCtrl = TextEditingController();
+  final TextEditingController _llmUrlCtrl = TextEditingController();
+  final TextEditingController _llmModelCtrl = TextEditingController();
 
+  // Separate daily-note provider fields (visible when toggle is enabled)
+  final TextEditingController _noteUrlCtrl = TextEditingController();
+  final TextEditingController _noteKeyCtrl = TextEditingController();
+  final TextEditingController _noteModelCtrl = TextEditingController();
+
+  AiProviderId? _loadedActiveProvider;
+  AiProviderId? _loadedNoteProvider;
   bool _testingConnection = false;
   StorageStats? _stats;
 
   @override
   void initState() {
     super.initState();
-    final conn = ref.read(settingsControllerProvider).connection;
-    _rtUrlCtrl = TextEditingController(text: conn.minicpmRealtimeUrl);
-    _rtKeyCtrl = TextEditingController(text: conn.minicpmApiKey);
-    _refVoiceCtrl = TextEditingController(text: conn.referenceVoicePath);
-    _sumUrlCtrl = TextEditingController(text: conn.summaryLlmBaseUrl);
-    _sumKeyCtrl = TextEditingController(text: conn.summaryLlmApiKey);
-    _sumModelCtrl = TextEditingController(text: conn.summaryLlmModel);
+    final settings = ref.read(settingsControllerProvider);
+    _syncPrimaryFields(settings.activeRealtimeConfig);
+    _syncNoteFields(settings.profileOf(settings.noteProvider));
     _refreshStats();
+  }
+
+  void _syncPrimaryFields(ProviderProfileConfig profile) {
+    _loadedActiveProvider = profile.providerId;
+    _rtUrlCtrl.text = profile.realtimeUrl;
+    _rtModelCtrl.text = profile.realtimeModel;
+    _rtKeyCtrl.text = profile.apiKey;
+    _rtAppIdCtrl.text = profile.realtimeAppId;
+    _rtAccessKeyCtrl.text = profile.realtimeAccessKey;
+    _rtResourceIdCtrl.text = profile.realtimeResourceId;
+    _refVoiceCtrl.text = profile.referenceVoicePath;
+    _llmUrlCtrl.text = profile.llmBaseUrl;
+    _llmModelCtrl.text = profile.llmModel;
+  }
+
+  void _syncNoteFields(ProviderProfileConfig profile) {
+    _loadedNoteProvider = profile.providerId;
+    _noteUrlCtrl.text = profile.llmBaseUrl;
+    _noteKeyCtrl.text = profile.apiKey;
+    _noteModelCtrl.text = profile.llmModel;
   }
 
   Future<void> _refreshStats() async {
@@ -49,38 +76,92 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  Future<void> _saveModelConfig() async {
-    final next = ModelConnectionConfig(
-      minicpmRealtimeUrl: _rtUrlCtrl.text.trim(),
-      minicpmApiKey: _rtKeyCtrl.text.trim(),
-      summaryLlmBaseUrl: _sumUrlCtrl.text.trim(),
-      summaryLlmApiKey: _sumKeyCtrl.text.trim(),
-      summaryLlmModel: _sumModelCtrl.text.trim(),
-      referenceVoicePath: _refVoiceCtrl.text.trim(),
+  Future<void> _persistCurrentForms() async {
+    final controller = ref.read(settingsControllerProvider.notifier);
+    final settings = ref.read(settingsControllerProvider);
+
+    final activeId = settings.activeProvider;
+    final activeBase = settings.profileOf(activeId);
+    await controller.updateProviderProfile(
+      activeBase.copyWith(
+        apiKey: _rtKeyCtrl.text.trim(),
+        realtimeUrl: _rtUrlCtrl.text.trim(),
+        realtimeModel: _rtModelCtrl.text.trim(),
+        llmBaseUrl: _llmUrlCtrl.text.trim(),
+        llmModel: _llmModelCtrl.text.trim(),
+        realtimeAppId: _rtAppIdCtrl.text.trim(),
+        realtimeAccessKey: _rtAccessKeyCtrl.text.trim(),
+        realtimeResourceId: _rtResourceIdCtrl.text.trim(),
+        referenceVoicePath: _refVoiceCtrl.text.trim(),
+      ),
     );
-    await ref.read(settingsControllerProvider.notifier).updateConnection(next);
+
+    if (settings.useSeparateNoteProvider) {
+      final noteId = settings.noteProvider;
+      final noteBase = ref.read(settingsControllerProvider).profileOf(noteId);
+      await controller.updateProviderProfile(
+        noteBase.copyWith(
+          apiKey: _noteKeyCtrl.text.trim(),
+          llmBaseUrl: _noteUrlCtrl.text.trim(),
+          llmModel: _noteModelCtrl.text.trim(),
+        ),
+      );
+    }
+  }
+
+  Future<void> _switchActiveProvider(AiProviderId next) async {
+    await _persistCurrentForms();
+    await ref.read(settingsControllerProvider.notifier).setActiveProvider(next);
+    final profile = ref.read(settingsControllerProvider).profileOf(next);
+    if (mounted) {
+      setState(() => _syncPrimaryFields(profile));
+    }
+  }
+
+  Future<void> _switchNoteProvider(AiProviderId next) async {
+    await _persistCurrentForms();
+    await ref.read(settingsControllerProvider.notifier).setNoteProvider(next);
+    final profile = ref.read(settingsControllerProvider).profileOf(next);
+    if (mounted) {
+      setState(() => _syncNoteFields(profile));
+    }
+  }
+
+  Future<void> _saveModelConfig() async {
+    await _persistCurrentForms();
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('模型连接配置已安全保存至系统密钥库')));
+    final activeDesc = ref
+        .read(settingsControllerProvider)
+        .activeRealtimeConfig
+        .descriptor;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${activeDesc.displayName} 配置已安全保存至系统密钥库')),
+    );
   }
 
   Future<void> _testConnectivity() async {
-    await _saveModelConfig();
+    await _persistCurrentForms();
     setState(() => _testingConnection = true);
     try {
-      final config = ref.read(settingsControllerProvider).connection;
-      final rtValid =
-          config.minicpmRealtimeUrl.startsWith('ws://') ||
-          config.minicpmRealtimeUrl.startsWith('wss://');
-      final summaryResult = await ref
+      final settings = ref.read(settingsControllerProvider);
+      final rtConfig = settings.activeRealtimeConfig;
+      final noteConfig = settings.effectiveNoteConfig;
+
+      final rtCheck = rtConfig.hasRealtimeCredentials
+          ? '凭证与 WSS 地址格式就绪'
+          : (rtConfig.providerId == AiProviderId.doubao
+                ? '缺少 App ID 或 Access Key'
+                : '请先填写 API Key');
+
+      final noteResult = await ref
           .read(dailyNoteGeneratorProvider)
-          .testSummaryLlmConnectivity(config);
+          .testConnectivity(noteConfig);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '实时接口地址：${rtValid ? "格式有效" : "请以 wss:// 开头"}\n'
-            '总结模型：${summaryResult.message}',
+            '实时语音 (${rtConfig.descriptor.shortName})：$rtCheck\n'
+            '每日笔记 LLM：${noteResult.message}',
           ),
         ),
       );
@@ -134,11 +215,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   void dispose() {
     _rtUrlCtrl.dispose();
+    _rtModelCtrl.dispose();
     _rtKeyCtrl.dispose();
+    _rtAppIdCtrl.dispose();
+    _rtAccessKeyCtrl.dispose();
+    _rtResourceIdCtrl.dispose();
     _refVoiceCtrl.dispose();
-    _sumUrlCtrl.dispose();
-    _sumKeyCtrl.dispose();
-    _sumModelCtrl.dispose();
+    _llmUrlCtrl.dispose();
+    _llmModelCtrl.dispose();
+    _noteUrlCtrl.dispose();
+    _noteKeyCtrl.dispose();
+    _noteModelCtrl.dispose();
     super.dispose();
   }
 
@@ -148,6 +235,29 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final controller = ref.read(settingsControllerProvider.notifier);
     final styles =
         ref.watch(noteStylesStreamProvider).value ?? const <NoteStyle>[];
+    final lastMetrics = ref.watch(lastCacheMetricsProvider);
+
+    // Keep text fields synced if async hydration completes after initState.
+    if (_loadedActiveProvider != settings.activeProvider) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          setState(() => _syncPrimaryFields(settings.activeRealtimeConfig));
+        }
+      });
+    }
+    if (_loadedNoteProvider != settings.noteProvider) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          setState(
+            () => _syncNoteFields(settings.profileOf(settings.noteProvider)),
+          );
+        }
+      });
+    }
+
+    final activeProfile = settings.activeRealtimeConfig;
+    final activeDesc = activeProfile.descriptor;
+    final noteDesc = AiProviderRegistry.of(settings.noteProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -156,10 +266,310 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
         children: <Widget>[
-          // ── 1. Companion Customization ───────────────────────────────────
+          // ── 1. Multi-Provider Real API Configuration ─────────────────────
+          _SectionCard(
+            title: '模型服务商与密钥',
+            subtitle: '默认语音通话与每日笔记共用同一家 API；密钥仅存系统 Keychain / Keystore',
+            children: <Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: AiProviderRegistry.realtimeProviders.map((
+                  AiProviderDescriptor desc,
+                ) {
+                  final selected = desc.id == settings.activeProvider;
+                  return ChoiceChip(
+                    key: Key('provider_chip_${desc.id.storageKey}'),
+                    label: Text(desc.displayName),
+                    selected: selected,
+                    onSelected: (_) => _switchActiveProvider(desc.id),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: NookColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      activeDesc.apiKeyPortalHint,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white70,
+                      ),
+                    ),
+                    if (activeDesc.networkHint.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        '网络：${activeDesc.networkHint}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: NookColors.warmAmber,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const Key('settings_primary_api_key_field'),
+                controller: _rtKeyCtrl,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: activeDesc.id == AiProviderId.doubao
+                      ? '火山方舟 ARK API Key（每日笔记 / 备用 Key）'
+                      : '${activeDesc.displayName} API Key（语音与笔记共用）',
+                  hintText: activeDesc.apiKeyHint,
+                ),
+              ),
+              if (activeDesc.id == AiProviderId.doubao) ...<Widget>[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _rtAppIdCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '豆包实时语音 App ID (X-Api-App-ID)',
+                    hintText: '火山引擎语音控制台获取',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _rtAccessKeyCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: '豆包实时语音 Access Key (X-Api-Access-Key)',
+                    hintText: '留空时自动尝试使用上方 ARK API Key',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _rtResourceIdCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Resource ID (X-Api-Resource-Id)',
+                    hintText: 'volc.speech.dialog',
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _rtModelCtrl,
+                decoration: InputDecoration(
+                  labelText: '实时语音模型 / 资源 ID',
+                  hintText: activeDesc.defaultRealtimeModel,
+                ),
+              ),
+              if (activeDesc.realtimeModelSuggestions.length > 1) ...<Widget>[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: activeDesc.realtimeModelSuggestions.map((String m) {
+                    return ActionChip(
+                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                      onPressed: () => setState(() => _rtModelCtrl.text = m),
+                    );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _llmModelCtrl,
+                decoration: InputDecoration(
+                  labelText: '每日笔记 LLM 模型名',
+                  hintText: activeDesc.defaultLlmModel,
+                ),
+              ),
+              if (activeDesc.llmModelSuggestions.length > 1) ...<Widget>[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: activeDesc.llmModelSuggestions.map((String m) {
+                    return ActionChip(
+                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                      onPressed: () => setState(() => _llmModelCtrl.text = m),
+                    );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text(
+                  '高级端点地址配置',
+                  style: TextStyle(fontSize: 13.5, color: Colors.white70),
+                ),
+                children: <Widget>[
+                  TextField(
+                    controller: _rtUrlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '实时 WebSocket 地址',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _llmUrlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'LLM API Base URL',
+                    ),
+                  ),
+                  if (activeDesc.id == AiProviderId.minicpm) ...<Widget>[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _refVoiceCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '参考音频路径（可选）',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                ],
+              ),
+              const Divider(height: 24, color: NookColors.borderSubtle),
+
+              // ── Optional Independent Note Provider Toggle ─────────────────
+              SwitchListTile(
+                key: const Key('settings_separate_note_provider_switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('每日笔记使用独立模型'),
+                subtitle: Text(
+                  settings.useSeparateNoteProvider
+                      ? '当前单独使用：${noteDesc.displayName}'
+                      : '当前与实时语音共用：${activeDesc.displayName}',
+                ),
+                value: settings.useSeparateNoteProvider,
+                onChanged: (bool enabled) async {
+                  await _persistCurrentForms();
+                  await controller.setUseSeparateNoteProvider(enabled);
+                  if (enabled && mounted) {
+                    final noteProfile = ref
+                        .read(settingsControllerProvider)
+                        .profileOf(
+                          ref.read(settingsControllerProvider).noteProvider,
+                        );
+                    setState(() => _syncNoteFields(noteProfile));
+                  }
+                },
+              ),
+              if (settings.useSeparateNoteProvider) ...<Widget>[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: AiProviderRegistry.noteLlmProviders.map((
+                    AiProviderDescriptor desc,
+                  ) {
+                    return ChoiceChip(
+                      key: Key('note_provider_chip_${desc.id.storageKey}'),
+                      label: Text(desc.shortName),
+                      selected: desc.id == settings.noteProvider,
+                      onSelected: (_) => _switchNoteProvider(desc.id),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noteUrlCtrl,
+                  decoration: InputDecoration(
+                    labelText: '${noteDesc.displayName} Base URL',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noteKeyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: '${noteDesc.displayName} API Key',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noteModelCtrl,
+                  decoration: InputDecoration(
+                    labelText: '${noteDesc.displayName} 模型名',
+                    hintText: noteDesc.defaultLlmModel,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: FilledButton(
+                      key: const Key('settings_save_keys_btn'),
+                      onPressed: _saveModelConfig,
+                      child: const Text('保存配置'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _testingConnection ? null : _testConnectivity,
+                      child: Text(_testingConnection ? '测试中…' : '测试连通性'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // ── 2. Prompt Caching & Cost Optimization ────────────────────────
+          _SectionCard(
+            title: '缓存命中率与降费优化',
+            subtitle: '按服务商自动注入前缀缓存、显式缓存句柄复用与静音门控省流',
+            children: <Widget>[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('提示词前缀与显式缓存复用'),
+                subtitle: const Text(
+                  'Google 自动启用 slidingWindow 压缩与 cachedContents；豆包自动走 Responses 前缀缓存',
+                ),
+                value: settings.enablePromptCaching,
+                onChanged: controller.setEnablePromptCaching,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('语音静音门控省流'),
+                subtitle: const Text('静音超过 1.6s 后自动降频保活，减少无效音频 Token 消耗'),
+                value: settings.enableSilenceGate,
+                onChanged: controller.setEnableSilenceGate,
+              ),
+              if (lastMetrics != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: NookColors.listeningTeal.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: NookColors.listeningTeal.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Text(
+                    '最近统计：${lastMetrics.toReadableSummary()}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: NookColors.listeningTeal,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // ── 3. Companion Customization ───────────────────────────────────
           _SectionCard(
             title: '伙伴定制',
-            subtitle: '选择启动默认虚拟形象与陪伴音色',
+            subtitle: '选择启动默认虚拟形象与当前服务商音色',
             children: <Widget>[
               SegmentedButton<AvatarSkinType>(
                 segments: const <ButtonSegment<AvatarSkinType>>[
@@ -179,33 +589,38 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   controller.setDefaultAvatar(selected.first);
                 },
               ),
-              const SizedBox(height: 14),
-              const Text(
-                '语音音色预设',
-                style: TextStyle(fontSize: 13, color: Colors.white70),
-              ),
-              const SizedBox(height: 8),
-              ...VoicePreset.builtins.map((VoicePreset preset) {
-                final selected = settings.voicePresetId == preset.id;
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    selected
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
-                    color: selected ? NookColors.listeningTeal : Colors.white38,
-                  ),
-                  title: Text(preset.name),
-                  subtitle: Text(
-                    preset.description,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: Colors.white60,
+              if (activeDesc.voiceOptions.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 14),
+                Text(
+                  '${activeDesc.displayName} 音色选择',
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                ),
+                const SizedBox(height: 8),
+                ...activeDesc.voiceOptions.map((AiVoiceOption preset) {
+                  final selected = activeProfile.realtimeVoice == preset.id;
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      color: selected
+                          ? NookColors.listeningTeal
+                          : Colors.white38,
                     ),
-                  ),
-                  onTap: () => controller.setVoicePreset(preset.id),
-                );
-              }),
+                    title: Text(preset.name),
+                    subtitle: Text(
+                      preset.description,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white60,
+                      ),
+                    ),
+                    onTap: () =>
+                        controller.setVoiceForActiveProvider(preset.id),
+                  );
+                }),
+              ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('舞台下方展示轻字幕'),
@@ -217,7 +632,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           const SizedBox(height: 16),
 
-          // ── 2. Daily Note Preferences ────────────────────────────────────
+          // ── 4. Daily Note Preferences ────────────────────────────────────
           _SectionCard(
             title: '每日笔记偏好',
             subtitle: '默认总结文风与每日提醒时间',
@@ -249,89 +664,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           const SizedBox(height: 16),
 
-          // ── 3. Model Connection & API Keys ───────────────────────────────
-          _SectionCard(
-            title: '模型连接与演示模式',
-            subtitle: 'API Key 仅保存在设备 Keychain / Keystore，不入 SQLite',
-            children: <Widget>[
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('交互仿真演示模式 (Demo Mode)'),
-                subtitle: const Text('未填写 API Key 时也能体验全双工打断、双形象律动与笔记生成'),
-                value: settings.demoModeEnabled,
-                onChanged: controller.setDemoMode,
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _rtUrlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'MiniCPM-o 5.5 实时接口 (semantic-v5 WSS)',
-                  hintText: 'wss://platform.modelbest.cn/v1/realtime?duplex=1',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _rtKeyCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'MiniCPM-o 5.5 API Key',
-                  hintText: '输入面壁智能平台或自建服务密钥',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _refVoiceCtrl,
-                decoration: const InputDecoration(
-                  labelText: '参考音频路径（可选，零样本音色克隆）',
-                  hintText: '服务端可读音频路径（可留空）',
-                ),
-              ),
-              const SizedBox(height: 18),
-              TextField(
-                controller: _sumUrlCtrl,
-                decoration: const InputDecoration(
-                  labelText: '每日笔记总结大模型 Base URL (OpenAI 兼容)',
-                  hintText: 'https://api.openai.com/v1',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _sumKeyCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: '总结大模型 API Key'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _sumModelCtrl,
-                decoration: const InputDecoration(
-                  labelText: '总结模型名称',
-                  hintText: 'gpt-4o-mini / deepseek-chat',
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: FilledButton(
-                      key: const Key('settings_save_keys_btn'),
-                      onPressed: _saveModelConfig,
-                      child: const Text('保存配置'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _testingConnection ? null : _testConnectivity,
-                      child: Text(_testingConnection ? '测试中…' : '测试连通性'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-
-          // ── 4. Local Data & Privacy ──────────────────────────────────────
+          // ── 5. Local Data & Privacy ──────────────────────────────────────
           _SectionCard(
             title: '本地数据与隐私',
             subtitle: '所有对话与笔记默认仅存在本机 SQLite，离线可随时查阅',

@@ -16,9 +16,18 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "com.omninook/native_aec").setMethodCallHandler { call, result ->
             when (call.method) {
                 "startCallAudio" -> {
-                    val sampleRate = call.argument<Int>("sampleRate") ?: 16000
+                    val inputSampleRate = call.argument<Int>("inputSampleRate")
+                        ?: call.argument<Int>("sampleRate")
+                        ?: 16000
+                    val playbackSampleRate = call.argument<Int>("playbackSampleRate") ?: 24000
                     val speakerphone = call.argument<Boolean>("speakerphone") ?: true
-                    result.success(audioEngine.start(sampleRate, speakerphone))
+                    result.success(
+                        audioEngine.start(
+                            inputSampleRate = inputSampleRate,
+                            playbackSampleRate = playbackSampleRate,
+                            speakerphone = speakerphone,
+                        ),
+                    )
                 }
                 "enqueuePlaybackPcm" -> {
                     val pcm = call.argument<ByteArray>("pcm")

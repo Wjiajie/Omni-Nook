@@ -1,47 +1,53 @@
 import 'package:flutter/foundation.dart';
 
-import '../../domain/models/app_settings.dart';
 import '../../domain/models/call_models.dart';
+import '../../domain/models/provider_models.dart';
+import '../cache/prompt_cache_optimizer.dart';
 import '../protocol/o5_events.dart';
 
 @immutable
 class SessionInboundUpdate {
   const SessionInboundUpdate({
     this.connectionState,
+    this.readyForMedia = false,
     this.statusBanner,
     this.userTranscript,
     this.aiTextDelta,
     this.aiTurnFinished = false,
     this.aiPcmChunk,
-    this.simulatedUserLevel,
-    this.simulatedAiLevel,
     this.serverInterrupted = false,
     this.toolCall,
+    this.usageMetrics,
     this.errorMessage,
   });
 
   final CallConnectionState? connectionState;
+  final bool readyForMedia;
   final String? statusBanner;
   final String? userTranscript;
   final String? aiTextDelta;
   final bool aiTurnFinished;
   final Uint8List? aiPcmChunk;
-  final double? simulatedUserLevel;
-  final double? simulatedAiLevel;
   final bool serverInterrupted;
   final O5ToolCallDoneEvent? toolCall;
+  final CacheUsageMetrics? usageMetrics;
   final String? errorMessage;
 }
 
-/// Unified interface shared by [SemanticV5SessionEngine] and [DemoSessionEngine].
+/// Unified realtime full-duplex contract implemented by every voice provider
+/// (Google Gemini Live, Doubao Volcengine V3, MiniCPM-o semantic-v5, etc.).
 abstract interface class RealtimeSessionClient {
-  bool get isDemo;
+  AiProviderId get providerId;
+  int get preferredInputSampleRate;
+  int get preferredOutputSampleRate;
+  int get audioUnitChunkBytes;
   Stream<SessionInboundUpdate> get updates;
 
   Future<void> connect({
-    required ModelConnectionConfig config,
-    required List<O5SystemSegment> systemSegments,
+    required ProviderProfileConfig config,
+    required StructuredPromptPayload prompt,
     required List<O5ToolDefinition> tools,
+    bool enablePromptCaching = true,
   });
 
   Future<void> sendAudioUnit({

@@ -32,9 +32,13 @@ flowchart LR
 
 ---
 
-## 快速开始与本地构建（Phase 1 MVP Demo）
+## 快速开始与本地构建（Phase 1 MVP）
 
-当前仓库已完成 **Flutter 3.50+ (iOS & Android)** 初版 MVP Demo 工程落地（位于 `app/` 目录），支持**内置交互演示模式（无需 API Key 即可开箱体验）**与**真实 MiniCPM-o 5.5 (`semantic-v5`) / 云端总结大模型 API 直连**双轨运行：
+当前仓库已完成 **Flutter 3.50+ (iOS & Android)** 客户端工程落地（位于 `app/` 目录），采用**通用可扩展多服务商架构**（已内置 **Google Gemini Live + LLM**、**豆包 Doubao V3 实时语音 + 火山方舟 Responses/Chat LLM**、**MiniCPM-o 5.5 (`semantic-v5`)** 与自定义 OpenAI 兼容笔记模型）：
+
+- **默认共享密钥**：实时语音与每日笔记默认共用同一家服务商配置，亦可在设置页开启「每日笔记使用独立模型」拆分配置。
+- **缓存命中率与降费优化**：统一抽象 `PromptCacheOptimizer` 与可注入 `ProviderCacheStrategy`（Google `contextWindowCompression` / `cachedContents` + 隐式前缀缓存；豆包方舟 `Responses API` 前缀缓存与 `previous_response_id` 复用），配合上行静音门控与 1fps 画面去重。
+- **双采样率硬件 AEC**：iOS `VoiceProcessingIO` 与 Android `AcousticEchoCanceler` 支持 16kHz 上行采集 + 24kHz/16kHz 下行播放。
 
 ```bash
 # 运行代码格式检查、静态分析、全量测试，并构建 Android Release APK & AAB

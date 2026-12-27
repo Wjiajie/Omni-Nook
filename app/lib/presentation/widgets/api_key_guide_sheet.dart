@@ -1,21 +1,26 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../domain/models/provider_models.dart';
 import '../theme/nook_theme.dart';
 
-/// Gentle bottom sheet shown when user taps "Call" before configuring API Keys
-/// (`docs/03-ui-ux-design.md` §5), offering both Settings jump and one-tap Demo mode.
+/// Gentle bottom sheet shown when user taps "Call" before configuring the active
+/// realtime voice provider's real API credentials.
 class ApiKeyGuideSheet extends StatelessWidget {
   const ApiKeyGuideSheet({
     super.key,
+    required this.provider,
     required this.onGoToSettings,
-    required this.onStartDemoMode,
   });
 
+  final AiProviderDescriptor provider;
   final VoidCallback onGoToSettings;
-  final VoidCallback onStartDemoMode;
 
   @override
   Widget build(BuildContext context) {
+    final subtitle = provider.id == AiProviderId.doubao
+        ? '请前往设置页填写豆包实时语音 App ID 与 Access Key 后即可开始真实全双工通话。'
+        : '请前往设置页填写 ${provider.displayName} 的 API Key 后即可开始真实全双工通话。';
+
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
@@ -60,34 +65,55 @@ class ApiKeyGuideSheet extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 14),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         Text(
-                          '还未配置实时通话 API Key',
-                          style: TextStyle(
+                          '还未配置 ${provider.displayName}',
+                          style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         Text(
-                          '可前往设置页填写 MiniCPM-o 5.5 密钥，或先开启本地仿真模式体验',
-                          style: TextStyle(fontSize: 13, color: Colors.white70),
+                          subtitle,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.white70,
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ],
               ),
+              if (provider.networkHint.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: NookColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '网络提示：${provider.networkHint}',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              ],
               const SizedBox(height: 22),
               SizedBox(
                 width: double.infinity,
                 height: 50,
                 child: FilledButton.icon(
-                  key: const Key('guide_start_demo_btn'),
-                  onPressed: onStartDemoMode,
+                  key: const Key('guide_open_settings_btn'),
+                  onPressed: onGoToSettings,
                   style: FilledButton.styleFrom(
                     backgroundColor: NookColors.listeningTeal,
                     foregroundColor: const Color(0xFF07171B),
@@ -95,29 +121,11 @@ class ApiKeyGuideSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(16),
                     ),
                   ),
-                  icon: const Icon(Icons.play_circle_outline_rounded),
+                  icon: const Icon(Icons.tune_rounded),
                   label: const Text(
-                    '立即体验交互演示模式（无需 Key）',
+                    '前往设置页配置服务商与 API Key',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: OutlinedButton.icon(
-                  key: const Key('guide_open_settings_btn'),
-                  onPressed: onGoToSettings,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: NookColors.borderSubtle),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                  icon: const Icon(Icons.tune_rounded),
-                  label: const Text('前往设置页填写并测试连通性'),
                 ),
               ),
             ],

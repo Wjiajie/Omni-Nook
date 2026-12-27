@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../domain/models/app_settings.dart';
 import '../domain/models/avatar_models.dart';
+import '../domain/models/provider_models.dart';
 
 /// Abstracts secure credential persistence so tests can substitute an in-memory vault.
 abstract class SecretVault {
@@ -76,7 +77,8 @@ class InMemorySecretVault implements SecretVault {
   }
 }
 
-/// Manages non-sensitive preferences in [SharedPreferences] and API Keys in [SecretVault].
+/// Manages non-sensitive preferences in [SharedPreferences] and per-provider
+/// API Keys / Access Keys in [SecretVault] (iOS Keychain / Android Keystore).
 class SecureConfigStore {
   SecureConfigStore({SecretVault? secretVault, SharedPreferences? preferences})
     : _secretVault = secretVault ?? FlutterSecureVault(),
@@ -86,19 +88,28 @@ class SecureConfigStore {
   SharedPreferences? _prefs;
 
   static const _kDefaultAvatar = 'pref_default_avatar';
-  static const _kVoicePresetId = 'pref_voice_preset_id';
   static const _kDefaultNoteStyleId = 'pref_default_note_style_id';
   static const _kDailyReminderEnabled = 'pref_daily_reminder_enabled';
   static const _kDailyReminderTime = 'pref_daily_reminder_time';
   static const _kShowLiveSubtitle = 'pref_show_live_subtitle';
-  static const _kDemoModeEnabled = 'pref_demo_mode_enabled';
-  static const _kMinicpmRealtimeUrl = 'pref_minicpm_realtime_url';
-  static const _kSummaryLlmBaseUrl = 'pref_summary_llm_base_url';
-  static const _kSummaryLlmModel = 'pref_summary_llm_model';
-  static const _kReferenceVoicePath = 'pref_reference_voice_path';
+  static const _kActiveProvider = 'pref_active_provider';
+  static const _kUseSeparateNoteProvider = 'pref_use_separate_note_provider';
+  static const _kNoteProvider = 'pref_note_provider';
+  static const _kEnablePromptCaching = 'pref_enable_prompt_caching';
+  static const _kEnableSilenceGate = 'pref_enable_silence_gate';
 
-  static const _kSecretMinicpmKey = 'secret_minicpm_api_key';
-  static const _kSecretSummaryKey = 'secret_summary_llm_api_key';
+  // Legacy keys cleaned/migrated into MiniCPM profile once
+  static const _kLegacyMinicpmUrl = 'pref_minicpm_realtime_url';
+  static const _kLegacyMinicpmKey = 'secret_minicpm_api_key';
+
+  String _prefKey(AiProviderId id, String field) =>
+      'pref_provider_${id.storageKey}_$field';
+
+  String _secretApiKey(AiProviderId id) =>
+      'secret_provider_${id.storageKey}_api_key';
+
+  String _secretAccessKey(AiProviderId id) =>
+      'secret_provider_${id.storageKey}_access_key';
 
   Future<SharedPreferences> _getPrefs() async {
     return _prefs ??= await SharedPreferences.getInstance();
@@ -106,73 +117,129 @@ class SecureConfigStore {
 
   Future<AppSettings> load() async {
     final prefs = await _getPrefs();
-    final minicpmKey = await _secretVault.read(_kSecretMinicpmKey) ?? '';
-    final summaryKey = await _secretVault.read(_kSecretSummaryKey) ?? '';
+    final profiles = <AiProviderId, ProviderProfileConfig>{};
+
+    for (final id in AiProviderId.values) {
+      final defaults = ProviderProfileConfig.defaultsFor(id);
+      var apiKey = await _secretVault.read(_secretApiKey(id)) ?? '';
+      final accessKey = await _secretVault.read(_secretAccessKey(id)) ?? '';
+      var realtimeUrl =
+          prefs.getString(_prefKey(id, 'rt_url')) ?? defaults.realtimeUrl;
+
+      // One-way seamless read of legacy MiniCPM key if new slot is empty
+      if (id == AiProviderId.minicpm && apiKey.isEmpty) {
+        apiKey = await _secretVault.read(_kLegacyMinicpmKey) ?? '';
+        realtimeUrl = prefs.getString(_kLegacyMinicpmUrl) ?? realtimeUrl;
+      }
+
+      profiles[id] = ProviderProfileConfig(
+        providerId: id,
+        apiKey: apiKey,
+        realtimeUrl: realtimeUrl,
+        realtimeModel:
+            prefs.getString(_prefKey(id, 'rt_model')) ?? defaults.realtimeModel,
+        realtimeVoice:
+            prefs.getString(_prefKey(id, 'rt_voice')) ?? defaults.realtimeVoice,
+        llmBaseUrl:
+            prefs.getString(_prefKey(id, 'llm_url')) ?? defaults.llmBaseUrl,
+        llmModel:
+            prefs.getString(_prefKey(id, 'llm_model')) ?? defaults.llmModel,
+        realtimeAppId:
+            prefs.getString(_prefKey(id, 'rt_app_id')) ??
+            defaults.realtimeAppId,
+        realtimeAccessKey: accessKey,
+        realtimeResourceId:
+            prefs.getString(_prefKey(id, 'rt_resource_id')) ??
+            defaults.realtimeResourceId,
+        realtimeAppKey:
+            prefs.getString(_prefKey(id, 'rt_app_key')) ??
+            defaults.realtimeAppKey,
+        referenceVoicePath:
+            prefs.getString(_prefKey(id, 'ref_voice')) ??
+            defaults.referenceVoicePath,
+      );
+    }
 
     return AppSettings(
       defaultAvatar: AvatarSkinType.fromId(prefs.getString(_kDefaultAvatar)),
-      voicePresetId: prefs.getString(_kVoicePresetId) ?? 'warm_companion',
       defaultNoteStyleId:
           prefs.getString(_kDefaultNoteStyleId) ?? 'warm_letter',
       dailyReminderEnabled: prefs.getBool(_kDailyReminderEnabled) ?? true,
       dailyReminderTime: prefs.getString(_kDailyReminderTime) ?? '22:00',
       showLiveSubtitle: prefs.getBool(_kShowLiveSubtitle) ?? true,
-      demoModeEnabled: prefs.getBool(_kDemoModeEnabled) ?? false,
-      connection: ModelConnectionConfig(
-        minicpmRealtimeUrl:
-            prefs.getString(_kMinicpmRealtimeUrl) ??
-            ModelConnectionConfig.defaultMinicpmRealtimeUrl,
-        minicpmApiKey: minicpmKey,
-        summaryLlmBaseUrl:
-            prefs.getString(_kSummaryLlmBaseUrl) ??
-            ModelConnectionConfig.defaultSummaryBaseUrl,
-        summaryLlmApiKey: summaryKey,
-        summaryLlmModel:
-            prefs.getString(_kSummaryLlmModel) ??
-            ModelConnectionConfig.defaultSummaryModel,
-        referenceVoicePath: prefs.getString(_kReferenceVoicePath) ?? '',
+      activeProvider: AiProviderId.fromStorageKey(
+        prefs.getString(_kActiveProvider),
       ),
+      providerProfiles: profiles,
+      useSeparateNoteProvider:
+          prefs.getBool(_kUseSeparateNoteProvider) ?? false,
+      noteProvider: AiProviderId.fromStorageKey(
+        prefs.getString(_kNoteProvider),
+      ),
+      enablePromptCaching: prefs.getBool(_kEnablePromptCaching) ?? true,
+      enableSilenceGate: prefs.getBool(_kEnableSilenceGate) ?? true,
     );
   }
 
   Future<void> save(AppSettings settings) async {
     final prefs = await _getPrefs();
     await prefs.setString(_kDefaultAvatar, settings.defaultAvatar.id);
-    await prefs.setString(_kVoicePresetId, settings.voicePresetId);
     await prefs.setString(_kDefaultNoteStyleId, settings.defaultNoteStyleId);
     await prefs.setBool(_kDailyReminderEnabled, settings.dailyReminderEnabled);
     await prefs.setString(_kDailyReminderTime, settings.dailyReminderTime);
     await prefs.setBool(_kShowLiveSubtitle, settings.showLiveSubtitle);
-    await prefs.setBool(_kDemoModeEnabled, settings.demoModeEnabled);
-    await prefs.setString(
-      _kMinicpmRealtimeUrl,
-      settings.connection.minicpmRealtimeUrl.trim(),
+    await prefs.setString(_kActiveProvider, settings.activeProvider.storageKey);
+    await prefs.setBool(
+      _kUseSeparateNoteProvider,
+      settings.useSeparateNoteProvider,
     );
-    await prefs.setString(
-      _kSummaryLlmBaseUrl,
-      settings.connection.summaryLlmBaseUrl.trim(),
-    );
-    await prefs.setString(
-      _kSummaryLlmModel,
-      settings.connection.summaryLlmModel.trim(),
-    );
-    await prefs.setString(
-      _kReferenceVoicePath,
-      settings.connection.referenceVoicePath.trim(),
-    );
+    await prefs.setString(_kNoteProvider, settings.noteProvider.storageKey);
+    await prefs.setBool(_kEnablePromptCaching, settings.enablePromptCaching);
+    await prefs.setBool(_kEnableSilenceGate, settings.enableSilenceGate);
 
-    final rtKey = settings.connection.minicpmApiKey.trim();
-    if (rtKey.isEmpty) {
-      await _secretVault.delete(_kSecretMinicpmKey);
-    } else {
-      await _secretVault.write(_kSecretMinicpmKey, rtKey);
-    }
+    for (final profile in settings.providerProfiles.values) {
+      final id = profile.providerId;
+      await prefs.setString(_prefKey(id, 'rt_url'), profile.realtimeUrl.trim());
+      await prefs.setString(
+        _prefKey(id, 'rt_model'),
+        profile.realtimeModel.trim(),
+      );
+      await prefs.setString(
+        _prefKey(id, 'rt_voice'),
+        profile.realtimeVoice.trim(),
+      );
+      await prefs.setString(_prefKey(id, 'llm_url'), profile.llmBaseUrl.trim());
+      await prefs.setString(_prefKey(id, 'llm_model'), profile.llmModel.trim());
+      await prefs.setString(
+        _prefKey(id, 'rt_app_id'),
+        profile.realtimeAppId.trim(),
+      );
+      await prefs.setString(
+        _prefKey(id, 'rt_resource_id'),
+        profile.realtimeResourceId.trim(),
+      );
+      await prefs.setString(
+        _prefKey(id, 'rt_app_key'),
+        profile.realtimeAppKey.trim(),
+      );
+      await prefs.setString(
+        _prefKey(id, 'ref_voice'),
+        profile.referenceVoicePath.trim(),
+      );
 
-    final sumKey = settings.connection.summaryLlmApiKey.trim();
-    if (sumKey.isEmpty) {
-      await _secretVault.delete(_kSecretSummaryKey);
-    } else {
-      await _secretVault.write(_kSecretSummaryKey, sumKey);
+      final apiKey = profile.apiKey.trim();
+      if (apiKey.isEmpty) {
+        await _secretVault.delete(_secretApiKey(id));
+      } else {
+        await _secretVault.write(_secretApiKey(id), apiKey);
+      }
+
+      final accessKey = profile.realtimeAccessKey.trim();
+      if (accessKey.isEmpty) {
+        await _secretVault.delete(_secretAccessKey(id));
+      } else {
+        await _secretVault.write(_secretAccessKey(id), accessKey);
+      }
     }
   }
 }

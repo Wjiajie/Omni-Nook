@@ -10,7 +10,6 @@ class Conversations extends Table {
   DateTimeColumn get endedAt => dateTime().nullable()();
   TextColumn get avatarType => text().withDefault(const Constant('aura'))();
   IntColumn get durationSec => integer().withDefault(const Constant(0))();
-  BoolColumn get isDemo => boolean().withDefault(const Constant(false))();
 
   @override
   Set<Column<Object>> get primaryKey => {id};
@@ -82,7 +81,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -91,6 +90,15 @@ class AppDatabase extends _$AppDatabase {
       await seedBuiltinNoteStyles();
     },
     onUpgrade: (Migrator m, int from, int to) async {
+      if (from < 2) {
+        try {
+          await customStatement(
+            'ALTER TABLE conversations DROP COLUMN is_demo',
+          );
+        } catch (_) {
+          // Ignore if running on an older SQLite build or column already removed.
+        }
+      }
       await seedBuiltinNoteStyles();
     },
     beforeOpen: (OpeningDetails details) async {
@@ -143,14 +151,12 @@ class AppDatabase extends _$AppDatabase {
     required String id,
     required DateTime startedAt,
     required String avatarType,
-    bool isDemo = false,
   }) async {
     await into(conversations).insertOnConflictUpdate(
       ConversationsCompanion.insert(
         id: id,
         startedAt: startedAt,
         avatarType: Value(avatarType),
-        isDemo: Value(isDemo),
       ),
     );
   }
