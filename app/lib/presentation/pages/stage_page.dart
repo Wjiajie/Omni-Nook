@@ -87,6 +87,7 @@ class StagePage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.nookPalette;
     final stage = ref.watch(stageControllerProvider);
     final settings = ref.watch(settingsControllerProvider);
     final controller = ref.read(stageControllerProvider.notifier);
@@ -100,14 +101,14 @@ class StagePage extends ConsumerWidget {
           }
         },
         child: Container(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: <Color>[
-                NookColors.stageBgTop,
-                NookColors.stageBgMid,
-                NookColors.stageBgBottom,
+                palette.stageBgTop,
+                palette.stageBgMid,
+                palette.stageBgBottom,
               ],
             ),
           ),
@@ -199,9 +200,8 @@ class StagePage extends ConsumerWidget {
                                     style: TextStyle(
                                       fontSize: 15,
                                       height: 1.45,
-                                      color: Colors.white.withValues(
-                                        alpha: 0.86,
-                                      ),
+                                      fontWeight: FontWeight.w500,
+                                      color: palette.textPrimary,
                                     ),
                                   ),
                                 )
@@ -217,10 +217,9 @@ class StagePage extends ConsumerWidget {
                                         : '当前引擎：${providerDesc.displayName} · 按下拨通开始聊天',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
-                                      fontSize: 13,
-                                      color: Colors.white.withValues(
-                                        alpha: 0.48,
-                                      ),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: palette.textSecondary,
                                     ),
                                   ),
                                 ),
@@ -284,10 +283,10 @@ class StagePage extends ConsumerWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             Container(
-                              width: 36,
+                              width: 38,
                               height: 4,
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.24),
+                                color: palette.textMuted.withValues(alpha: 0.5),
                                 borderRadius: BorderRadius.circular(99),
                               ),
                             ),
@@ -295,8 +294,9 @@ class StagePage extends ConsumerWidget {
                             Text(
                               '上拉或轻点打开字幕与文字辅助抽屉',
                               style: TextStyle(
-                                fontSize: 11.5,
-                                color: Colors.white.withValues(alpha: 0.42),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: palette.textMuted,
                               ),
                             ),
                           ],
@@ -360,6 +360,7 @@ class _TopGlassButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final child = InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(99),
@@ -369,9 +370,9 @@ class _TopGlassButton extends StatelessWidget {
           vertical: 9,
         ),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
+          color: palette.glassSurface,
           borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: NookColors.borderSubtle),
+          border: Border.all(color: palette.borderSubtle),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -379,11 +380,7 @@ class _TopGlassButton extends StatelessWidget {
             Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                Icon(
-                  icon,
-                  size: 19,
-                  color: Colors.white.withValues(alpha: 0.9),
-                ),
+                Icon(icon, size: 19, color: palette.textPrimary),
                 if (showBadgeDot)
                   Positioned(
                     right: -3,
@@ -391,11 +388,11 @@ class _TopGlassButton extends StatelessWidget {
                     child: Container(
                       width: 8,
                       height: 8,
-                      decoration: const BoxDecoration(
-                        color: NookColors.warmAmber,
+                      decoration: BoxDecoration(
+                        color: palette.accentWarm,
                         shape: BoxShape.circle,
                         boxShadow: <BoxShadow>[
-                          BoxShadow(color: NookColors.warmAmber, blurRadius: 6),
+                          BoxShadow(color: palette.accentWarm, blurRadius: 6),
                         ],
                       ),
                     ),
@@ -406,9 +403,10 @@ class _TopGlassButton extends StatelessWidget {
               const SizedBox(width: 6),
               Text(
                 label!,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
+                  color: palette.textPrimary,
                 ),
               ),
             ],
@@ -432,6 +430,7 @@ class _AvatarSwitchPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final isAura = activeSkin == AvatarSkinType.aura;
     return InkWell(
       onTap: onTap,
@@ -439,9 +438,9 @@ class _AvatarSwitchPill extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
+          color: palette.glassSurface,
           borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: NookColors.borderSubtle),
+          border: Border.all(color: palette.borderSubtle),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -449,12 +448,16 @@ class _AvatarSwitchPill extends StatelessWidget {
             Icon(
               isAura ? Icons.blur_on_rounded : Icons.pets_rounded,
               size: 17,
-              color: isAura ? NookColors.listeningTeal : NookColors.warmAmber,
+              color: isAura ? palette.accentPrimary : palette.accentWarm,
             ),
             const SizedBox(width: 6),
             Text(
               activeSkin.displayName,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: palette.textPrimary,
+              ),
             ),
           ],
         ),
@@ -476,23 +479,25 @@ class _CallStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final dotColor = switch (stage.avatarSnapshot.state) {
-      AvatarVisualState.listening => NookColors.listeningTeal,
-      AvatarVisualState.thinking => NookColors.thinkingViolet,
-      AvatarVisualState.speaking => NookColors.speakingCoral,
-      AvatarVisualState.interrupted => NookColors.warmAmber,
-      AvatarVisualState.backgroundWorking => NookColors.warmAmber,
-      AvatarVisualState.idle => Colors.white38,
+      AvatarVisualState.listening => palette.accentPrimary,
+      AvatarVisualState.thinking => palette.accentViolet,
+      AvatarVisualState.speaking => palette.accentCoral,
+      AvatarVisualState.interrupted => palette.accentWarm,
+      AvatarVisualState.backgroundWorking => palette.accentWarm,
+      AvatarVisualState.idle => palette.textMuted,
     };
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
+            color: palette.glassSurface,
             borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: palette.borderSubtle),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -513,8 +518,9 @@ class _CallStatusPill extends StatelessWidget {
                           ? '后台整理每日笔记中…'
                           : 'Omni-Nook · $providerShortName'),
                 style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.white.withValues(alpha: 0.78),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: palette.textPrimary,
                 ),
               ),
             ],
@@ -526,10 +532,11 @@ class _CallStatusPill extends StatelessWidget {
             onTap: onToggleSpeaker,
             borderRadius: BorderRadius.circular(99),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.06),
+                color: palette.glassSurface,
                 borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: palette.borderSubtle),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -539,14 +546,15 @@ class _CallStatusPill extends StatelessWidget {
                         ? Icons.volume_up_rounded
                         : Icons.hearing_rounded,
                     size: 14,
-                    color: Colors.white70,
+                    color: palette.textPrimary,
                   ),
                   const SizedBox(width: 4),
                   Text(
                     stage.audioRoute.label,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Colors.white70,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
                     ),
                   ),
                 ],
@@ -575,10 +583,9 @@ class _PrimaryCallButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = isCallActive
-        ? NookColors.dangerRed
-        : NookColors.listeningTeal;
-    final fgColor = isCallActive ? Colors.white : const Color(0xFF06161A);
+    final palette = context.nookPalette;
+    final bgColor = isCallActive ? palette.danger : palette.accentPrimary;
+    final fgColor = isCallActive ? Colors.white : palette.onAccentPrimary;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -594,8 +601,8 @@ class _PrimaryCallButton extends StatelessWidget {
               shape: BoxShape.circle,
               boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: bgColor.withValues(alpha: 0.42),
-                  blurRadius: 24,
+                  color: bgColor.withValues(alpha: 0.36),
+                  blurRadius: 22,
                   offset: const Offset(0, 8),
                 ),
               ],
@@ -619,9 +626,9 @@ class _PrimaryCallButton extends StatelessWidget {
         Text(
           durationLabel,
           style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: Colors.white.withValues(alpha: 0.82),
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: palette.textPrimary,
           ),
         ),
       ],
@@ -647,13 +654,14 @@ class _DockSecondaryButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final bg = active
-        ? NookColors.warmAmber.withValues(alpha: 0.22)
-        : Colors.white.withValues(alpha: 0.08);
-    final border = active ? NookColors.warmAmber : NookColors.borderSubtle;
+        ? palette.accentWarm.withValues(alpha: palette.isDark ? 0.24 : 0.16)
+        : palette.glassSurface;
+    final border = active ? palette.accentWarm : palette.borderSubtle;
     final fg = active
-        ? NookColors.warmAmber
-        : Colors.white.withValues(alpha: enabled ? 0.9 : 0.35);
+        ? palette.accentWarm
+        : (enabled ? palette.textPrimary : palette.textMuted);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -676,8 +684,9 @@ class _DockSecondaryButton extends StatelessWidget {
         Text(
           label,
           style: TextStyle(
-            fontSize: 12,
-            color: Colors.white.withValues(alpha: enabled ? 0.72 : 0.35),
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: enabled ? palette.textSecondary : palette.textMuted,
           ),
         ),
       ],

@@ -1,13 +1,18 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:omni_nook/core/bus/agent_bus.dart';
 import 'package:omni_nook/core/cache/audio_traffic_optimizer.dart';
 import 'package:omni_nook/core/cache/prompt_cache_optimizer.dart';
 import 'package:omni_nook/core/llm/llm_provider_client.dart';
+import 'package:omni_nook/core/notes/daily_note_generator.dart';
+import 'package:omni_nook/domain/models/avatar_models.dart';
 import 'package:omni_nook/domain/models/provider_models.dart';
+import 'package:omni_nook/storage/app_database.dart';
 
 void main() {
   group('PromptCacheOptimizer shared logic & provider strategies', () {
@@ -172,6 +177,158 @@ void main() {
       expect(res.text, contains('降级成功'));
       expect(res.cacheMetrics?.hitRatePercent, '75%');
     });
+
+    test('DeepSeek uses disk cache metrics, disables thinking on flash, and ignores reasoning_content on pro', () async {
+      final bodies = <Map<String, Object?>>[];
+      final mockClient = MockClient((http.Request req) async {
+        expect(req.url.toString(), 'https://api.deepseek.com/chat/completions');
+        bodies.add(jsonDecode(req.body) as Map<String, Object?>);
+        final model = (bodies.last['model'] as String?) ?? '';
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, Object?>{
+              'choices': <Map<String, Object?>>[
+                <String, Object?>{
+                  'message': <String, Object?>{
+                    'content': '# DeepSeek 日记\n\n干净正文',
+                    if (model == 'deepseek-v4-pro')
+                      'reasoning_content': '这段内部思考不应出现在笔记正文里',
+                  },
+                },
+              ],
+              'usage': <String, Object?>{
+                'prompt_cache_hit_tokens': 800,
+                'prompt_cache_miss_tokens': 200,
+                'completion_tokens': 45,
+              },
+            }),
+          ),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+
+      final client = LlmProviderClient(httpClient: mockClient);
+      final flashCfg = ProviderProfileConfig.defaultsFor(AiProviderId.deepseek)
+          .copyWith(apiKey: 'ds-key');
+      final flashRes = await client.generate(
+        config: flashCfg,
+        prompt: const StructuredPromptPayload(
+          staticPrefix: '固定系统规则',
+          semiStaticContext: '今天对话内容',
+          dynamicSuffix: '整理成笔记',
+        ),
+      );
+
+      expect(bodies[0]['model'], 'deepseek-flash');
+      expect(bodies[0]['thinking'], <String, String>{'type': 'disabled'});
+      expect(bodies[0]['temperature'], 0.65);
+      expect(flashRes.cacheMetrics?.providerLabel, 'DeepSeek');
+      expect(flashRes.cacheMetrics?.promptTokens, 1000);
+      expect(flashRes.cacheMetrics?.cachedTokens, 800);
+      expect(flashRes.cacheMetrics?.hitRatePercent, '80%');
+
+      final proRes = await client.generate(
+        config: flashCfg.copyWith(llmModel: 'deepseek-v4-pro'),
+        prompt: const StructuredPromptPayload(
+          staticPrefix: '固定系统规则',
+          dynamicSuffix: '深度复盘',
+        ),
+      );
+      expect(bodies[1].containsKey('thinking'), isFalse);
+      expect(bodies[1].containsKey('temperature'), isFalse);
+      expect(proRes.text, '# DeepSeek 日记\n\n干净正文');
+      expect(proRes.text, isNot(contains('内部思考')));
+    });
+
+    test(
+      'testConnectivity extracts structured JSON error message on 401',
+      () async {
+        final mockClient = MockClient((http.Request req) async {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'error': <String, Object?>{
+                  'message': 'Authentication Fails, Your api key is invalid',
+                },
+              }),
+            ),
+            401,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        });
+        final client = LlmProviderClient(httpClient: mockClient);
+        final res = await client.testConnectivity(
+          ProviderProfileConfig.defaultsFor(AiProviderId.deepseek)
+              .copyWith(apiKey: 'bad-ds'),
+        );
+        expect(res.ok, isFalse);
+        expect(res.message, contains('401'));
+        expect(res.message, contains('Authentication Fails'));
+      },
+    );
+
+    test(
+      'DailyNoteGenerator strips markdown code fences before extracting title',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final bus = AgentBus();
+        addTearDown(db.close);
+        addTearDown(bus.dispose);
+
+        await db.createConversation(
+          id: 'conv-1',
+          startedAt: DateTime(2026, 12, 27, 10, 0),
+          avatarType: 'aura',
+        );
+        await db.insertMessage(
+          id: 'msg-1',
+          conversationId: 'conv-1',
+          role: 'user',
+          transcript: '今天完成了记事本设计',
+          createdAt: DateTime(2026, 12, 27, 10, 5),
+        );
+
+        final mockClient = MockClient((http.Request req) async {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'choices': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'message': <String, Object?>{
+                      'content': '```markdown\n# 围栏剥离标题\n\n- [ ] 明早复核\n```',
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        });
+
+        final generator = DailyNoteGenerator(
+          database: db,
+          agentBus: bus,
+          llmClient: LlmProviderClient(httpClient: mockClient),
+        );
+        final result = await generator.generateForDate(
+          dateKey: '2026-12-27',
+          styleId: 'warm_letter',
+          avatarType: AvatarSkinType.aura,
+          config: ProviderProfileConfig.defaultsFor(AiProviderId.deepseek)
+              .copyWith(apiKey: 'ds-key'),
+        );
+        expect(result.title, '围栏剥离标题');
+        expect(result.contentMarkdown, '- [ ] 明早复核');
+      },
+    );
   });
 
   group('AudioTrafficOptimizer silence gate', () {

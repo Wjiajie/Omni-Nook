@@ -352,6 +352,10 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> deleteDailyNote(String id) async {
+    await (delete(dailyNotes)..where((n) => n.id.equals(id))).go();
+  }
+
   Future<String> exportAllNotesAsMarkdown() async {
     final notes =
         await (select(dailyNotes)..orderBy([

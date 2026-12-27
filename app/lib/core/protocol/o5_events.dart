@@ -34,7 +34,7 @@ class O5AudioBase64WavRef extends O5AudioRef {
   };
 }
 
-/// System prompt segment inside `session.init.system.segments`.
+/// System prompt segment inside `session.init.payload.system.segments`.
 @immutable
 sealed class O5SystemSegment {
   const O5SystemSegment();
@@ -65,7 +65,7 @@ class O5SystemAudioSegment extends O5SystemSegment {
   };
 }
 
-/// OpenAI function-calling compatible tool schema in `session.init.system.tools`.
+/// OpenAI function-calling compatible tool schema in `session.init.payload.system.tools`.
 @immutable
 class O5ToolDefinition {
   const O5ToolDefinition({
@@ -103,15 +103,16 @@ sealed class O5ClientEvent {
   String encode() => jsonEncode(toWireJson());
 }
 
-/// `session.init` (protocol_version: '5').
+/// `session.init` wrapped in `payload` (matching `SemanticV5Codec` in CPM-o-Desktop).
 class O5SessionInitEvent extends O5ClientEvent {
   const O5SessionInitEvent({
     required this.segments,
     this.tools = const <O5ToolDefinition>[],
-    this.inputMode = 'omni',
+    this.inputMode = 'audio',
     this.mode = 'full_duplex',
     this.fcDuplex = true,
     this.generateAudio = true,
+    this.decodingPolicy = 'constrained_decoding',
     this.checkpointProfileId,
     this.ttsPromptAudio,
   });
@@ -122,6 +123,7 @@ class O5SessionInitEvent extends O5ClientEvent {
   final String mode;
   final bool fcDuplex;
   final bool generateAudio;
+  final String? decodingPolicy;
   final String? checkpointProfileId;
   final O5AudioRef? ttsPromptAudio;
 
@@ -131,22 +133,27 @@ class O5SessionInitEvent extends O5ClientEvent {
   @override
   Map<String, Object?> toWireJson() => <String, Object?>{
     'type': type,
-    'protocol_version': '5',
-    'input_mode': inputMode,
-    if (checkpointProfileId != null && checkpointProfileId!.isNotEmpty)
-      'checkpoint_profile_id': checkpointProfileId,
-    'mode': mode,
-    'fc_duplex': fcDuplex,
-    'generate_audio': generateAudio,
-    'system': <String, Object?>{
-      'segments': segments.map((s) => s.toJson()).toList(),
-      'tools': tools.map((t) => t.toJson()).toList(),
+    'payload': <String, Object?>{
+      'protocol_version': '5',
+      'input_mode': inputMode,
+      if (checkpointProfileId != null && checkpointProfileId!.isNotEmpty)
+        'checkpoint_profile_id': checkpointProfileId,
+      'mode': mode,
+      'fc_duplex': fcDuplex,
+      'generate_audio': generateAudio,
+      'system': <String, Object?>{
+        'segments': segments.map((s) => s.toJson()).toList(),
+        'tools': tools.map((t) => t.toJson()).toList(),
+      },
+      if (decodingPolicy != null && decodingPolicy!.isNotEmpty)
+        'config': <String, Object?>{'decoding_policy': decodingPolicy},
+      if (ttsPromptAudio != null) 'tts_prompt_audio': ttsPromptAudio!.toJson(),
     },
-    if (ttsPromptAudio != null) 'tts_prompt_audio': ttsPromptAudio!.toJson(),
   };
 }
 
-/// `input.append` unit frame (16kHz mono audio chunk + optional JPEG frame + barge-in force_listen).
+/// `input.append` unit frame (16 kHz mono float32 LE base64 + optional JPEG frame + `force_listen`).
+/// Note: top-level `input_id` MUST NOT be placed on wire; only inside `input`.
 class O5InputAppendEvent extends O5ClientEvent {
   const O5InputAppendEvent({
     required this.inputId,
@@ -168,7 +175,6 @@ class O5InputAppendEvent extends O5ClientEvent {
   @override
   Map<String, Object?> toWireJson() => <String, Object?>{
     'type': type,
-    'input_id': inputId,
     'input': <String, Object?>{
       'input_id': inputId,
       'audio_base64': audioBase64,
@@ -200,8 +206,7 @@ class O5InputStandaloneEvent extends O5ClientEvent {
   @override
   Map<String, Object?> toWireJson() => <String, Object?>{
     'type': type,
-    'text': text,
-    'origin': origin.name,
+    'content': text,
     'event_id':
         eventId ?? '${origin.name}-${DateTime.now().millisecondsSinceEpoch}',
   };
@@ -224,8 +229,19 @@ class O5InputToolResultEvent extends O5ClientEvent {
   Map<String, Object?> toWireJson() => <String, Object?>{
     'type': type,
     'tool_call_id': toolCallId,
-    'result': result,
+    'content': result,
   };
+}
+
+/// Graceful close handshake (`session.close`).
+class O5SessionCloseEvent extends O5ClientEvent {
+  const O5SessionCloseEvent();
+
+  @override
+  String get type => 'session.close';
+
+  @override
+  Map<String, Object?> toWireJson() => <String, Object?>{'type': type};
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -256,6 +272,18 @@ enum O5SpokenEndReason {
 sealed class O5ServerEvent {
   const O5ServerEvent();
 
+  static String _extractStepsText(Object? stepsRaw) {
+    if (stepsRaw is! List) return '';
+    final buffer = StringBuffer();
+    for (final item in stepsRaw) {
+      if (item is Map && item['kind'] == 'text') {
+        final t = item['text'];
+        if (t is String) buffer.write(t);
+      }
+    }
+    return buffer.toString();
+  }
+
   static O5ServerEvent parseJson(Map<String, Object?> json) {
     final type = json['type'] as String? ?? '';
     switch (type) {
@@ -264,16 +292,73 @@ sealed class O5ServerEvent {
         return O5SessionReadyEvent(
           sessionId: json['session_id'] as String? ?? '',
         );
+      case 'session.closed':
+        final diagnostic = json['diagnostic'];
+        final diagMessage = diagnostic is Map
+            ? diagnostic['message'] as String?
+            : null;
+        return O5SessionClosedEvent(
+          reason: json['reason'] as String? ?? '',
+          message: diagMessage ?? (json['message'] as String?),
+        );
+      case 'session.queued':
+      case 'session.queue_update':
+      case 'session.queue_done':
+        final phase = type == 'session.queued'
+            ? 'queued'
+            : (type == 'session.queue_update' ? 'update' : 'done');
+        return O5SessionQueueEvent(
+          phase: phase,
+          position: (json['position'] as num?)?.toInt(),
+          estimatedWaitSeconds: (json['estimated_wait_s'] as num?)?.toDouble(),
+          queueLength: (json['queue_length'] as num?)?.toInt(),
+        );
+      case 'response.unit.started':
+        return O5UnitStartedEvent(
+          unitIndex: (json['unit_index'] as num?)?.toInt() ?? 0,
+          inputId: json['input_id'] as String?,
+        );
+      case 'response.unit.committed':
+        return O5UnitCommittedEvent(
+          unitIndex: (json['unit_index'] as num?)?.toInt() ?? 0,
+          inputId: json['input_id'] as String?,
+        );
       case 'response.spoken.delta':
+        final stepsText = _extractStepsText(json['steps']);
+        final fallbackText = json['text'] as String? ?? '';
         return O5ResponseSpokenDeltaEvent(
-          text: json['text'] as String? ?? '',
+          text: stepsText.isNotEmpty ? stepsText : fallbackText,
           audioBase64: json['audio'] as String?,
           unitIndex: (json['unit_index'] as num?)?.toInt(),
         );
+      case 'response.output.delta':
+        final kind = json['kind'] as String? ?? '';
+        if (kind == 'audio') {
+          final audio =
+              (json['audio'] as String?) ?? (json['delta'] as String?);
+          return O5ResponseSpokenDeltaEvent(
+            text: '',
+            audioBase64: audio,
+            unitIndex: (json['unit_index'] as num?)?.toInt(),
+          );
+        }
+        if (kind == 'text') {
+          final text =
+              (json['text'] as String?) ?? (json['delta'] as String?) ?? '';
+          return O5ResponseSpokenDeltaEvent(
+            text: text,
+            unitIndex: (json['unit_index'] as num?)?.toInt(),
+          );
+        }
+        return O5UnknownServerEvent(type: type, raw: json);
       case 'response.spoken.end':
         return O5ResponseSpokenEndEvent(
           reason: O5SpokenEndReason.fromWire(json['reason'] as String?),
           unitIndex: (json['unit_index'] as num?)?.toInt(),
+        );
+      case 'response.done':
+        return const O5ResponseSpokenEndEvent(
+          reason: O5SpokenEndReason.turnEos,
         );
       case 'response.transcript.user':
       case 'input.transcript':
@@ -287,28 +372,59 @@ sealed class O5ServerEvent {
           name: json['name'] as String? ?? '',
         );
       case 'response.tool_call.delta':
+        final stepsDelta = _extractStepsText(json['steps']);
+        final argsDelta = stepsDelta.isNotEmpty
+            ? stepsDelta
+            : (json['args_delta'] as String? ?? '');
         return O5ToolCallDeltaEvent(
           toolCallId: json['tool_call_id'] as String? ?? '',
-          argsDelta: json['args_delta'] as String? ?? '',
+          argsDelta: argsDelta,
         );
       case 'response.tool_call.done':
+        final call = json['call'];
+        String name = json['name'] as String? ?? '';
+        String argsRaw = json['args_raw'] as String? ?? '{}';
+        if (call is Map) {
+          if (call['name'] is String) {
+            name = call['name'] as String;
+          }
+          final rawArgs = call['arguments'];
+          if (rawArgs is String) {
+            argsRaw = rawArgs;
+          } else if (rawArgs != null) {
+            argsRaw = jsonEncode(rawArgs);
+          }
+        }
+        final error = json['error'];
         return O5ToolCallDoneEvent(
           toolCallId: json['tool_call_id'] as String? ?? '',
-          name: json['name'] as String? ?? '',
-          argsRaw: json['args_raw'] as String? ?? '{}',
-          error: json['error'] as String?,
+          name: name,
+          argsRaw: argsRaw,
+          error: error?.toString(),
+        );
+      case 'response.tool_call.abort':
+        return O5ToolCallDoneEvent(
+          toolCallId: json['tool_call_id'] as String? ?? '',
+          name: '',
+          argsRaw: '{}',
+          error: (json['reason'] as String?) ?? 'aborted',
         );
       case 'response.interrupted':
       case 'input.speech_started':
         return const O5ServerInterruptEvent();
       case 'error':
         final err = json['error'];
-        final message = err is Map<String, Object?>
-            ? (err['message'] as String? ?? err.toString())
-            : (json['message'] as String? ??
-                  err?.toString() ??
-                  'Unknown error');
-        return O5ServerErrorEvent(message);
+        if (err is Map) {
+          final code = err['code'] as String?;
+          final message =
+              (err['message'] as String?) ??
+              (json['message'] as String?) ??
+              err.toString();
+          return O5ServerErrorEvent(message, code: code);
+        }
+        final message =
+            (json['message'] as String?) ?? err?.toString() ?? 'Unknown error';
+        return O5ServerErrorEvent(message, code: json['code'] as String?);
       default:
         return O5UnknownServerEvent(type: type, raw: json);
     }
@@ -326,6 +442,38 @@ sealed class O5ServerEvent {
 class O5SessionReadyEvent extends O5ServerEvent {
   const O5SessionReadyEvent({required this.sessionId});
   final String sessionId;
+}
+
+class O5SessionClosedEvent extends O5ServerEvent {
+  const O5SessionClosedEvent({required this.reason, this.message});
+  final String reason;
+  final String? message;
+}
+
+class O5SessionQueueEvent extends O5ServerEvent {
+  const O5SessionQueueEvent({
+    required this.phase,
+    this.position,
+    this.estimatedWaitSeconds,
+    this.queueLength,
+  });
+
+  final String phase; // queued | update | done
+  final int? position;
+  final double? estimatedWaitSeconds;
+  final int? queueLength;
+}
+
+class O5UnitStartedEvent extends O5ServerEvent {
+  const O5UnitStartedEvent({required this.unitIndex, this.inputId});
+  final int unitIndex;
+  final String? inputId;
+}
+
+class O5UnitCommittedEvent extends O5ServerEvent {
+  const O5UnitCommittedEvent({required this.unitIndex, this.inputId});
+  final int unitIndex;
+  final String? inputId;
 }
 
 class O5ResponseSpokenDeltaEvent extends O5ServerEvent {
@@ -392,8 +540,9 @@ class O5ServerInterruptEvent extends O5ServerEvent {
 }
 
 class O5ServerErrorEvent extends O5ServerEvent {
-  const O5ServerErrorEvent(this.message);
+  const O5ServerErrorEvent(this.message, {this.code});
   final String message;
+  final String? code;
 }
 
 class O5UnknownServerEvent extends O5ServerEvent {

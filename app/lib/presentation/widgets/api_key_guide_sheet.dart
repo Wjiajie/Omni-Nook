@@ -17,6 +17,7 @@ class ApiKeyGuideSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final subtitle = provider.id == AiProviderId.doubao
         ? '请前往设置页填写豆包实时语音 App ID 与 Access Key 后即可开始真实全双工通话。'
         : '请前往设置页填写 ${provider.displayName} 的 API Key 后即可开始真实全双工通话。';
@@ -25,9 +26,10 @@ class ApiKeyGuideSheet extends StatelessWidget {
       top: false,
       child: SingleChildScrollView(
         child: Container(
-          decoration: const BoxDecoration(
-            color: NookColors.surfaceCard,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          decoration: BoxDecoration(
+            color: palette.surfaceCard,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border(top: BorderSide(color: palette.borderSubtle)),
           ),
           padding: EdgeInsets.fromLTRB(
             24,
@@ -44,7 +46,7 @@ class ApiKeyGuideSheet extends StatelessWidget {
                   width: 40,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.22),
+                    color: palette.textMuted.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(99),
                   ),
                 ),
@@ -56,13 +58,10 @@ class ApiKeyGuideSheet extends StatelessWidget {
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: NookColors.warmAmber.withValues(alpha: 0.16),
+                      color: palette.accentWarm.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Icon(
-                      Icons.key_rounded,
-                      color: NookColors.warmAmber,
-                    ),
+                    child: Icon(Icons.key_rounded, color: palette.accentWarm),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -71,17 +70,19 @@ class ApiKeyGuideSheet extends StatelessWidget {
                       children: <Widget>[
                         Text(
                           '还未配置 ${provider.displayName}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w700,
+                            color: palette.textPrimary,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           subtitle,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: Colors.white70,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.45,
+                            color: palette.textSecondary,
                           ),
                         ),
                       ],
@@ -98,12 +99,16 @@ class ApiKeyGuideSheet extends StatelessWidget {
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: NookColors.surfaceElevated,
+                    color: palette.surfaceElevated,
                     borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: palette.borderSubtle),
                   ),
                   child: Text(
                     '网络提示：${provider.networkHint}',
-                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.textSecondary,
+                    ),
                   ),
                 ),
               ],
@@ -115,8 +120,8 @@ class ApiKeyGuideSheet extends StatelessWidget {
                   key: const Key('guide_open_settings_btn'),
                   onPressed: onGoToSettings,
                   style: FilledButton.styleFrom(
-                    backgroundColor: NookColors.listeningTeal,
-                    foregroundColor: const Color(0xFF07171B),
+                    backgroundColor: palette.accentPrimary,
+                    foregroundColor: palette.onAccentPrimary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),

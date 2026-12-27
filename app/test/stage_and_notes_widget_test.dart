@@ -88,7 +88,7 @@ class _TestRealtimeClient implements RealtimeSessionClient {
   }
 }
 
-Future<void> _pumpTransition(WidgetTester tester, [int ms = 500]) async {
+Future<void> _pumpTransition(WidgetTester tester, [int ms = 400]) async {
   await tester.pump();
   await tester.pump(Duration(milliseconds: ms));
   await tester.pump();
@@ -99,13 +99,30 @@ Future<void> _flushRealAsync(WidgetTester tester, [int ms = 80]) async {
   await tester.pump();
 }
 
+Future<void> _scrollToAndPump(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 10; i++) {
+    if (finder.evaluate().isNotEmpty) {
+      final rect = tester.getRect(finder);
+      if (rect.top >= 120 && rect.bottom <= 840) {
+        await _pumpTransition(tester, 120);
+        return;
+      }
+      final dy = rect.top < 120 ? 180.0 : -180.0;
+      await tester.drag(find.byType(ListView).first, Offset(0, dy));
+    } else {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -220));
+    }
+    await _pumpTransition(tester, 120);
+  }
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   testWidgets(
-    'Stage -> Avatar switch -> No-demo API guide -> Settings multi-provider -> Real call -> Note',
+    'Stage -> Theme switch -> Multi-provider (DeepSeek notes) -> Call -> Skeuomorphic Notebook full suite',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(430, 932);
       tester.view.devicePixelRatio = 1.0;
@@ -115,23 +132,24 @@ void main() {
       final memoryDb = AppDatabase(NativeDatabase.memory());
       final configStore = SecureConfigStore(secretVault: InMemorySecretVault());
       final fakeClient = _TestRealtimeClient();
+      final requestedUrls = <String>[];
       final mockHttp = MockClient((http.Request req) async {
+        requestedUrls.add(req.url.toString());
         return http.Response.bytes(
           utf8.encode(
             jsonEncode(<String, Object?>{
-              'candidates': <Map<String, Object?>>[
+              'choices': <Map<String, Object?>>[
                 <String, Object?>{
-                  'content': <String, Object?>{
-                    'parts': <Map<String, String>>[
-                      <String, String>{'text': '# 今日复盘信\n\n很高兴听到你工作推进顺利！'},
-                    ],
+                  'message': <String, Object?>{
+                    'content':
+                        '# DeepSeek 复盘信\n\n很高兴听到你工作推进顺利！\n\n- [ ] 明天测试语音',
                   },
                 },
               ],
-              'usageMetadata': <String, Object?>{
-                'promptTokenCount': 600,
-                'cachedContentTokenCount': 420,
-                'candidatesTokenCount': 32,
+              'usage': <String, Object?>{
+                'prompt_cache_hit_tokens': 700,
+                'prompt_cache_miss_tokens': 300,
+                'completion_tokens': 40,
               },
             }),
           ),
@@ -164,13 +182,15 @@ void main() {
       await _flushRealAsync(tester);
       await _pumpTransition(tester, 150);
 
-      // 1. Starts directly on voice-first Stage with Google Gemini default & no demo UI
+      // 1. Starts directly on voice-first Stage with default System theme
       expect(
         find.byKey(const ValueKey<String>('avatar_skin_aura')),
         findsOneWidget,
       );
-      expect(find.textContaining('Gemini'), findsWidgets);
-      expect(find.textContaining('演示模式'), findsNothing);
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+        ThemeMode.system,
+      );
 
       // 2. Switch avatar to Cute Pet
       await tester.tap(find.byKey(const Key('stage_avatar_switch_btn')));
@@ -180,78 +200,107 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Without API Key, tapping Call shows real-API-only guide sheet
+      // 3. Without API Key, tapping Call opens guide sheet -> jump to Settings
       await tester.tap(find.byKey(const Key('stage_call_btn')));
       await _pumpTransition(tester);
       expect(find.text('还未配置 Google Gemini'), findsOneWidget);
-      expect(find.textContaining('演示模式'), findsNothing);
-
-      // 4. Jump to Settings from guide sheet & verify provider switch + separate note toggle
       await tester.tap(find.byKey(const Key('guide_open_settings_btn')));
       await _pumpTransition(tester);
-      expect(find.text('模型服务商与密钥'), findsOneWidget);
 
+      // 4. Test Theme Mode switching: 系统 -> 白天 -> 黑夜 -> 白天
+      expect(find.text('外观主题'), findsOneWidget);
+      await tester.tap(find.text('白天'));
+      await _flushRealAsync(tester, 60);
+      await _pumpTransition(tester, 250);
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+        ThemeMode.light,
+      );
+      await tester.tap(find.text('黑夜'));
+      await _flushRealAsync(tester, 60);
+      await _pumpTransition(tester, 250);
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+        ThemeMode.dark,
+      );
+      await tester.tap(find.text('白天'));
+      await _flushRealAsync(tester, 60);
+      await _pumpTransition(tester, 200);
+
+      // 5. Verify Doubao fields, then configure Google realtime + independent DeepSeek notes
       await tester.tap(find.byKey(const Key('provider_chip_doubao')));
-      await _pumpTransition(tester, 300);
+      await _pumpTransition(tester, 250);
       expect(find.text('豆包实时语音 App ID (X-Api-App-ID)'), findsOneWidget);
 
-      // Switch back to Google and save a real key
       await tester.tap(find.byKey(const Key('provider_chip_google')));
-      await _pumpTransition(tester, 300);
+      await _pumpTransition(tester, 250);
       await tester.enterText(
         find.byKey(const Key('settings_primary_api_key_field')),
         'AIzaTestKey123',
       );
-      await tester.drag(find.byType(ListView).first, const Offset(0, -320));
-      await _pumpTransition(tester, 300);
+
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('settings_separate_note_provider_switch')),
+      );
       await tester.tap(
         find.byKey(const Key('settings_separate_note_provider_switch')),
       );
-      await _flushRealAsync(tester, 80);
-      await _pumpTransition(tester, 300);
-      await tester.drag(find.byType(ListView).first, const Offset(0, -180));
-      await _pumpTransition(tester, 200);
+      await _flushRealAsync(tester, 60);
+      await _pumpTransition(tester, 250);
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('note_provider_chip_deepseek')),
+      );
+
       expect(
-        find.byKey(const Key('note_provider_chip_custom_openai')),
+        find.byKey(const Key('note_provider_chip_deepseek')),
         findsOneWidget,
       );
-      // Toggle back off so notes share Google API key
-      await tester.tap(
-        find.byKey(const Key('settings_separate_note_provider_switch')),
+      await tester.tap(find.byKey(const Key('note_provider_chip_deepseek')));
+      await _flushRealAsync(tester, 60);
+      await _pumpTransition(tester, 250);
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('note_model_chip_deepseek-flash')),
       );
-      await _flushRealAsync(tester, 80);
-      await _pumpTransition(tester, 250);
+      expect(
+        find.byKey(const Key('note_model_chip_deepseek-flash')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('note_model_chip_deepseek-v4-pro')),
+        findsOneWidget,
+      );
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('settings_note_api_key_field')),
+      );
+      await tester.enterText(
+        find.byKey(const Key('settings_note_api_key_field')),
+        'sk-deepseek-test',
+      );
 
-      await tester.drag(find.byType(ListView).first, const Offset(0, -240));
-      await _pumpTransition(tester, 250);
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('settings_save_keys_btn')),
+      );
       await tester.tap(find.byKey(const Key('settings_save_keys_btn')));
       await _flushRealAsync(tester, 100);
-      await _pumpTransition(tester, 300);
+      await _pumpTransition(tester, 250);
 
-      // 5. Return to Stage, dismiss save SnackBar, place call, send text, and hang up
+      // 6. Return to Stage, place call, send text, and hang up
       ScaffoldMessenger.of(
         tester.element(find.byKey(const Key('settings_save_keys_btn'))),
       ).clearSnackBars();
       await tester.tap(find.byTooltip('Back'));
       await _pumpTransition(tester);
       await tester.tap(find.byKey(const Key('stage_call_btn')));
-      // Allow multi-step async DB + channel setup + mock connect to settle.
       for (var i = 0; i < 6; i++) {
         await _flushRealAsync(tester, 60);
         await tester.pump(const Duration(milliseconds: 50));
       }
-      final stageEl = tester.element(find.byKey(const Key('stage_call_btn')));
-      final container = ProviderScope.containerOf(stageEl);
-      final debugSettings = container.read(settingsControllerProvider);
-      final debugStage = container.read(stageControllerProvider);
-      expect(
-        find.byIcon(Icons.call_end_rounded),
-        findsOneWidget,
-        reason:
-            'provider=${debugSettings.activeProvider}, '
-            'conn=${debugStage.connectionState}, '
-            'notice=${debugStage.activeNotice?.title}/${debugStage.activeNotice?.subtitle}',
-      );
+      expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('stage_drawer_handle')));
       await _pumpTransition(tester);
@@ -265,7 +314,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(find.text('今天工作推进很顺利'), findsOneWidget);
-
       Navigator.of(tester.element(find.byKey(const Key('drawer_send_btn'))))
           .pop();
       await _pumpTransition(tester);
@@ -273,15 +321,103 @@ void main() {
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester, 250);
 
-      // 6. Generate daily note via shared Google LLM key & verify cache hit toast
+      // 7. Open Skeuomorphic Notebook Daily Notes & generate today note via DeepSeek
       await tester.tap(find.byKey(const Key('stage_notes_btn')));
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester);
+      expect(find.textContaining('DeepSeek · deepseek-flash'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('notes_generate_today_btn')));
       await _flushRealAsync(tester, 150);
-      await _pumpTransition(tester, 400);
-      expect(find.textContaining('今日复盘信'), findsAtLeastNWidgets(1));
+      await _pumpTransition(tester, 350);
+      expect(requestedUrls.last, 'https://api.deepseek.com/chat/completions');
+      expect(find.textContaining('DeepSeek 复盘信'), findsAtLeastNWidgets(1));
       expect(find.textContaining('70%'), findsOneWidget);
+
+      // 8. Interactive checkbox toggle persists to SQLite
+      await tester.tap(find.byKey(const Key('note_checkbox_line_2')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 200);
+      final updatedRow = await tester.runAsync(
+        () => memoryDb.getRecentDailyNotes(limit: 1),
+      );
+      expect(updatedRow!.single.contentMarkdown, contains('- [x] 明天测试语音'));
+      expect(updatedRow.single.isEditedByUser, isTrue);
+
+      // 9. Manual create note, search filter + clear button reactivity
+      await tester.tap(find.byKey(const Key('notes_manual_create_btn')));
+      await _pumpTransition(tester, 250);
+      await tester.enterText(
+        find.byKey(const Key('manual_note_title_field')),
+        '咖啡馆灵感',
+      );
+      await tester.enterText(
+        find.byKey(const Key('manual_note_body_field')),
+        '记录一个**拟物记事本**想法',
+      );
+      await tester.tap(find.byKey(const Key('manual_note_save_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      expect(find.text('咖啡馆灵感'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('notes_search_field')),
+        '咖啡馆',
+      );
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      expect(find.text('咖啡馆灵感'), findsOneWidget);
+      expect(find.text('DeepSeek 复盘信'), findsNothing);
+      expect(find.byKey(const Key('notes_search_clear_btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('notes_search_clear_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      expect(find.text('DeepSeek 复盘信'), findsOneWidget);
+
+      // 10. Edit manual note
+      final allRows = await tester.runAsync(
+        () => memoryDb.getRecentDailyNotes(limit: 5),
+      );
+      final manualNote = allRows!.firstWhere(
+        (DailyNote n) => n.title == '咖啡馆灵感',
+      );
+      await tester.tap(find.byKey(Key('note_edit_btn_${manualNote.id}')));
+      await _pumpTransition(tester, 250);
+      await tester.enterText(
+        find.byKey(const Key('edit_note_title_field')),
+        '咖啡馆灵感（修订）',
+      );
+      await tester.tap(find.byKey(const Key('edit_note_save_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      expect(find.text('咖啡馆灵感（修订）'), findsOneWidget);
+
+      // 11. Delete manual note with confirmation
+      await tester.tap(find.byKey(Key('note_delete_btn_${manualNote.id}')));
+      await _pumpTransition(tester, 250);
+      await tester.tap(find.byKey(const Key('confirm_delete_note_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      expect(find.text('咖啡馆灵感（修订）'), findsNothing);
+
+      // 12. Create custom style via inline bar
+      await tester.ensureVisible(find.byKey(const Key('notes_add_style_btn')));
+      await tester.tap(find.byKey(const Key('notes_add_style_btn')));
+      await _pumpTransition(tester, 250);
+      await tester.enterText(
+        find.byKey(const Key('custom_style_name_field')),
+        '晚安诗笺',
+      );
+      await tester.enterText(
+        find.byKey(const Key('custom_style_prompt_field')),
+        '用温柔简洁的四行短诗总结今日。',
+      );
+      await tester.tap(find.byKey(const Key('custom_style_save_btn')));
+      await _flushRealAsync(tester, 120);
+      await _pumpTransition(tester, 250);
+      final styles = await tester.runAsync(memoryDb.getAllNoteStyles);
+      expect(styles!.any((NoteStyle s) => s.name == '晚安诗笺'), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
