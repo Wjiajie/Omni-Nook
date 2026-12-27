@@ -15,6 +15,7 @@ import '../../core/notes/daily_note_generator.dart';
 import '../../core/protocol/o5_events.dart';
 import '../../core/session/realtime_session_client.dart';
 import '../../core/session/realtime_session_registry.dart';
+import '../../core/session/semantic_v5_session_engine.dart';
 import '../../domain/models/app_settings.dart';
 import '../../domain/models/avatar_models.dart';
 import '../../domain/models/call_models.dart';
@@ -160,6 +161,10 @@ class SettingsController extends Notifier<AppSettings> {
 
   Future<void> setShowLiveSubtitle(bool enabled) {
     return updateSettings(state.copyWith(showLiveSubtitle: enabled));
+  }
+
+  Future<void> setThemeMode(AppThemeMode mode) {
+    return updateSettings(state.copyWith(themeMode: mode));
   }
 
   Future<void> setDailyReminder({bool? enabled, String? time}) {
@@ -640,8 +645,16 @@ class StageController extends Notifier<StageUiState> {
     if (update.connectionState != null) {
       final conn = update.connectionState!;
       final reconnecting = conn == CallConnectionState.reconnecting;
-      if (reconnecting || conn == CallConnectionState.idle) {
+      if (reconnecting ||
+          conn == CallConnectionState.idle ||
+          conn == CallConnectionState.error) {
         _sessionReadyForMedia = false;
+      }
+      if (conn == CallConnectionState.error) {
+        _durationTimer?.cancel();
+        _durationTimer = null;
+        unawaited(_disableCameraInternal());
+        unawaited(ref.read(nativeAecBridgeProvider).stopCallAudio());
       }
       state = state.copyWith(
         connectionState: conn,
@@ -649,14 +662,16 @@ class StageController extends Notifier<StageUiState> {
             conn == CallConnectionState.connected &&
                 state.liveSubtitle.startsWith('正在连接')
             ? ''
-            : state.liveSubtitle,
+            : (update.statusBanner ?? state.liveSubtitle),
         avatarSnapshot: state.avatarSnapshot.copyWith(
           isReconnecting: reconnecting,
           state:
               conn == CallConnectionState.connected &&
                   state.avatarSnapshot.state == AvatarVisualState.thinking
               ? AvatarVisualState.idle
-              : state.avatarSnapshot.state,
+              : (conn == CallConnectionState.error
+                    ? AvatarVisualState.idle
+                    : state.avatarSnapshot.state),
         ),
         activeNotice: reconnecting && update.statusBanner != null
             ? StageCardNotice(
@@ -859,6 +874,9 @@ class StageController extends Notifier<StageUiState> {
     if (state.isCameraEnabled) {
       await _disableCameraInternal();
       state = state.copyWith(isCameraEnabled: false);
+      if (state.isCallActive && _session is SemanticV5SessionEngine) {
+        unawaited((_session! as SemanticV5SessionEngine).setVisionMode(false));
+      }
       return;
     }
 
@@ -894,6 +912,9 @@ class StageController extends Notifier<StageUiState> {
     state = state.copyWith(isCameraEnabled: true);
     await _initCameraController();
     _startDuFlexFrameSamplingLoop();
+    if (state.isCallActive && _session is SemanticV5SessionEngine) {
+      unawaited((_session! as SemanticV5SessionEngine).setVisionMode(true));
+    }
   }
 
   Future<void> flipCamera() async {

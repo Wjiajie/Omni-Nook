@@ -246,17 +246,31 @@ class DailyNoteGenerator implements BackgroundTaskWorker {
     required String dateKey,
     required String rawText,
   }) {
-    final lines = rawText.trim().split('\n');
-    if (lines.first.trim().startsWith('#')) {
-      final parsedTitle = lines.first
+    var cleaned = rawText.replaceAll('\r\n', '\n').trim();
+    // Strip outer fenced code blocks (e.g. ```markdown ... ```) emitted by some LLMs.
+    final fenceMatch = RegExp(
+      r'^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (fenceMatch != null) {
+      cleaned = (fenceMatch.group(1) ?? '').trim();
+    }
+    final lines = cleaned.split('\n');
+    final firstNonEmptyIdx = lines.indexWhere(
+      (String l) => l.trim().isNotEmpty,
+    );
+    if (firstNonEmptyIdx >= 0 &&
+        lines[firstNonEmptyIdx].trim().startsWith('#')) {
+      final parsedTitle = lines[firstNonEmptyIdx]
+          .trim()
           .replaceFirst(RegExp(r'^#+\s*'), '')
           .trim();
-      final parsedBody = lines.skip(1).join('\n').trim();
+      final parsedBody = lines.skip(firstNonEmptyIdx + 1).join('\n').trim();
       return (
         parsedTitle.isNotEmpty ? parsedTitle : '$dateKey 的对话小结',
-        parsedBody.isNotEmpty ? parsedBody : rawText.trim(),
+        parsedBody.isNotEmpty ? parsedBody : cleaned,
       );
     }
-    return ('$dateKey 的对话小结', rawText.trim());
+    return ('$dateKey 的对话小结', cleaned);
   }
 }

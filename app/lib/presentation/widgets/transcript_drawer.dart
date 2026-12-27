@@ -42,14 +42,16 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final timeFormat = DateFormat('HH:mm');
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     return Container(
       height: MediaQuery.sizeOf(context).height * 0.62,
-      decoration: const BoxDecoration(
-        color: NookColors.surfaceCard,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      decoration: BoxDecoration(
+        color: palette.surfaceCard,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(top: BorderSide(color: palette.borderSubtle)),
       ),
       padding: EdgeInsets.only(bottom: bottomInset),
       child: Column(
@@ -59,7 +61,7 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
             width: 42,
             height: 4,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.22),
+              color: palette.textMuted.withValues(alpha: 0.45),
               borderRadius: BorderRadius.circular(99),
             ),
           ),
@@ -67,9 +69,13 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
             padding: const EdgeInsets.fromLTRB(20, 14, 12, 10),
             child: Row(
               children: <Widget>[
-                const Text(
+                Text(
                   '次级文字辅助与实时字幕',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textPrimary,
+                  ),
                 ),
                 const Spacer(),
                 if (widget.isCallActive)
@@ -78,13 +84,13 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                     icon: const Icon(Icons.pan_tool_alt_rounded, size: 16),
                     label: const Text('立即打断'),
                     style: TextButton.styleFrom(
-                      foregroundColor: NookColors.warmAmber,
+                      foregroundColor: palette.accentWarm,
                     ),
                   ),
               ],
             ),
           ),
-          const Divider(height: 1, color: NookColors.borderSubtle),
+          Divider(height: 1, color: palette.divider),
           Expanded(
             child: widget.entries.isEmpty
                 ? Center(
@@ -92,7 +98,8 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                       '暂无对话字幕记录\n拨通后语音内容会静默沉淀在这里',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.52),
+                        color: palette.textMuted,
+                        fontSize: 14,
                         height: 1.6,
                       ),
                     ),
@@ -116,17 +123,15 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                           ),
                           decoration: BoxDecoration(
                             color: isUser
-                                ? NookColors.listeningTeal.withValues(
-                                    alpha: 0.2,
+                                ? palette.accentPrimary.withValues(
+                                    alpha: palette.isDark ? 0.22 : 0.14,
                                   )
-                                : NookColors.surfaceElevated,
+                                : palette.surfaceElevated,
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(
                               color: isUser
-                                  ? NookColors.listeningTeal.withValues(
-                                      alpha: 0.45,
-                                    )
-                                  : NookColors.borderSubtle,
+                                  ? palette.accentPrimary.withValues(alpha: 0.5)
+                                  : palette.borderSubtle,
                             ),
                           ),
                           child: Column(
@@ -134,9 +139,10 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                             children: <Widget>[
                               Text(
                                 entry.text,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 14.5,
                                   height: 1.45,
+                                  color: palette.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 4),
@@ -146,18 +152,16 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                                   Text(
                                     '${isUser ? "我" : "Omni-Nook"} · ${timeFormat.format(entry.createdAt)}',
                                     style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.white.withValues(
-                                        alpha: 0.5,
-                                      ),
+                                      fontSize: 11.5,
+                                      color: palette.textMuted,
                                     ),
                                   ),
                                   if (entry.hadCameraFrame) ...<Widget>[
                                     const SizedBox(width: 6),
-                                    const Icon(
+                                    Icon(
                                       Icons.videocam_rounded,
                                       size: 12,
-                                      color: NookColors.warmAmber,
+                                      color: palette.accentWarm,
                                     ),
                                   ],
                                 ],
@@ -179,6 +183,7 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                     child: TextField(
                       key: const Key('drawer_text_input'),
                       controller: _inputController,
+                      style: TextStyle(color: palette.textPrimary),
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _submit(),
                       decoration: InputDecoration(
@@ -197,8 +202,8 @@ class _TranscriptDrawerState extends State<TranscriptDrawer> {
                     key: const Key('drawer_send_btn'),
                     onPressed: _submit,
                     style: FilledButton.styleFrom(
-                      backgroundColor: NookColors.listeningTeal,
-                      foregroundColor: const Color(0xFF07171B),
+                      backgroundColor: palette.accentPrimary,
+                      foregroundColor: palette.onAccentPrimary,
                       padding: const EdgeInsets.all(14),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),

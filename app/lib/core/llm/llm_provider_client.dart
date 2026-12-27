@@ -48,6 +48,11 @@ class LlmProviderClient {
         prompt: prompt,
         enablePromptCaching: enablePromptCaching,
       ),
+      AiProviderId.deepseek => _generateDeepSeek(
+        config: config,
+        prompt: prompt,
+        enablePromptCaching: enablePromptCaching,
+      ),
       AiProviderId.minicpm ||
       AiProviderId.customOpenAi => _generateOpenAiCompat(
         config: config,
@@ -86,10 +91,14 @@ class LlmProviderClient {
               '${config.descriptor.displayName} 连通正常（HTTP ${response.statusCode}）',
         );
       }
+      final detail = _extractErrorMessage(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+      );
       return (
         ok: false,
         message:
-            '${config.descriptor.displayName} 返回 HTTP ${response.statusCode}，请核对 API Key 与地址',
+            '${config.descriptor.displayName} 返回 HTTP ${response.statusCode}'
+            '${detail != null ? "：$detail" : "，请核对 API Key 与地址"}',
       );
     } catch (e) {
       return (ok: false, message: '网络请求失败：$e');
@@ -455,6 +464,79 @@ class LlmProviderClient {
     return '';
   }
 
+  // ── DeepSeek Latest 2026 API (deepseek-flash / deepseek-v4-pro) ────────────
+
+  Future<LlmCompletionResult> _generateDeepSeek({
+    required ProviderProfileConfig config,
+    required StructuredPromptPayload prompt,
+    required bool enablePromptCaching,
+  }) async {
+    final base = _trimSlash(config.llmBaseUrl);
+    final model = config.llmModel.trim();
+    final isFlashModel = model.toLowerCase().contains('flash');
+    final strategy = _cacheOptimizer.strategyFor(AiProviderId.deepseek);
+    final dynamicText = prompt.dynamicSuffix.trim().isNotEmpty
+        ? prompt.dynamicSuffix.trim()
+        : '请根据上述上下文生成每日对话笔记。';
+
+    final userContent = prompt.semiStaticContext.trim().isNotEmpty
+        ? '${prompt.semiStaticContext.trim()}\n\n$dynamicText'
+        : dynamicText;
+
+    // Per official DeepSeek 2026 API docs (`api-docs.deepseek.com/api/create-chat-completion`):
+    // - `deepseek-flash`: disable thinking for fast, low-cost note generation & honor temperature.
+    // - `deepseek-v4-pro`: omit `thinking` & `temperature` (temperature has no effect in thinking mode).
+    final requestBody = <String, Object?>{
+      'model': model,
+      if (isFlashModel) ...<String, Object?>{
+        'thinking': const <String, String>{'type': 'disabled'},
+        'temperature': 0.65,
+      },
+      'messages': <Map<String, String>>[
+        <String, String>{
+          'role': 'system',
+          'content': prompt.staticPrefix.trim(),
+        },
+        <String, String>{'role': 'user', 'content': userContent},
+      ],
+    };
+
+    final response = await _http
+        .post(
+          Uri.parse('$base/chat/completions'),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${config.apiKey.trim()}',
+          },
+          body: jsonEncode(requestBody),
+        )
+        .timeout(const Duration(seconds: 60));
+
+    final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final detail = _extractErrorMessage(bodyText) ?? bodyText;
+      throw Exception('DeepSeek API 错误 HTTP ${response.statusCode}: $detail');
+    }
+
+    final decoded = jsonDecode(bodyText) as Map<String, Object?>;
+    final choices = decoded['choices'] as List<Object?>? ?? const <Object?>[];
+    final first = choices.isNotEmpty
+        ? choices.first as Map<String, Object?>
+        : const <String, Object?>{};
+    final message =
+        first['message'] as Map<String, Object?>? ?? const <String, Object?>{};
+    // Extract ONLY `content`; never leak `reasoning_content` into daily notes.
+    final rawText = (message['content'] as String? ?? '').trim();
+    if (rawText.isEmpty) {
+      throw Exception('DeepSeek 返回内容为空');
+    }
+
+    return LlmCompletionResult(
+      text: rawText,
+      cacheMetrics: strategy.parseUsageMetrics(decoded),
+    );
+  }
+
   // ── Standard OpenAI-Compatible Chat Completions (Static Prefix First) ────
 
   Future<LlmCompletionResult> _generateOpenAiCompat({
@@ -516,6 +598,31 @@ class LlmProviderClient {
       text: rawText,
       cacheMetrics: strategy.parseUsageMetrics(decoded),
     );
+  }
+
+  String? _extractErrorMessage(String rawBody) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map && err['message'] is String) {
+          final msg = (err['message'] as String).trim();
+          if (msg.isNotEmpty) return msg;
+        }
+        if (err is String && err.trim().isNotEmpty) {
+          return err.trim();
+        }
+        if (decoded['message'] is String) {
+          final msg = (decoded['message'] as String).trim();
+          if (msg.isNotEmpty) return msg;
+        }
+      }
+    } catch (_) {
+      // Non-JSON body; ignore structured extraction.
+    }
+    return null;
   }
 
   String _trimSlash(String url) => url.trim().replaceAll(RegExp(r'/+$'), '');

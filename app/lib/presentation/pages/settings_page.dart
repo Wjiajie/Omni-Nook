@@ -2,16 +2,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../domain/models/app_settings.dart';
 import '../../domain/models/avatar_models.dart';
 import '../../domain/models/provider_models.dart';
 import '../../storage/app_database.dart';
 import '../providers/app_providers.dart';
 import '../theme/nook_theme.dart';
 
-/// Page 3: Extensible Multi-Provider Settings (`docs/03-ui-ux-design.md` §3).
+/// Page 3: Appearance & Extensible Multi-Provider Settings.
+/// - Clean System / Light / Dark theme switching with high-contrast text tokens.
 /// - Defaults to sharing one API provider for both realtime voice & daily notes.
-/// - Optionally unlocks an independent provider/model for daily notes.
-/// - Surfaces shared prompt-caching & silence-gate cost controls + live hit-rate metrics.
+/// - Optionally unlocks an independent provider/model (e.g. DeepSeek) for daily notes.
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
@@ -182,10 +183,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _confirmClearAllData() async {
+    final palette = context.nookPalette;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        backgroundColor: NookColors.surfaceCard,
         title: const Text('清空本地对话与笔记？'),
         content: const Text('此操作将永久删除本机 SQLite 中的所有通话流水、历史每日笔记及自定义文风，无法恢复。'),
         actions: <Widget>[
@@ -195,7 +196,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: NookColors.dangerRed,
+              backgroundColor: palette.danger,
+              foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('确认清空'),
@@ -231,6 +233,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final settings = ref.watch(settingsControllerProvider);
     final controller = ref.read(settingsControllerProvider.notifier);
     final styles =
@@ -261,11 +264,53 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('设置', style: TextStyle(fontWeight: FontWeight.w800)),
+        title: Text(
+          '设置',
+          style: TextStyle(
+            color: palette.textPrimary,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
         children: <Widget>[
+          // ── 0. Appearance Theme Mode ─────────────────────────────────────
+          _SectionCard(
+            title: '外观主题',
+            subtitle: '简洁切换跟随系统、白天与黑夜模式',
+            children: <Widget>[
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<AppThemeMode>(
+                  key: const Key('settings_theme_mode_selector'),
+                  segments: const <ButtonSegment<AppThemeMode>>[
+                    ButtonSegment<AppThemeMode>(
+                      value: AppThemeMode.system,
+                      icon: Icon(Icons.brightness_auto_rounded, size: 18),
+                      label: Text('系统'),
+                    ),
+                    ButtonSegment<AppThemeMode>(
+                      value: AppThemeMode.light,
+                      icon: Icon(Icons.light_mode_rounded, size: 18),
+                      label: Text('白天'),
+                    ),
+                    ButtonSegment<AppThemeMode>(
+                      value: AppThemeMode.dark,
+                      icon: Icon(Icons.dark_mode_rounded, size: 18),
+                      label: Text('黑夜'),
+                    ),
+                  ],
+                  selected: <AppThemeMode>{settings.themeMode},
+                  onSelectionChanged: (Set<AppThemeMode> selection) {
+                    controller.setThemeMode(selection.first);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
           // ── 1. Multi-Provider Real API Configuration ─────────────────────
           _SectionCard(
             title: '模型服务商与密钥',
@@ -280,48 +325,31 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   final selected = desc.id == settings.activeProvider;
                   return ChoiceChip(
                     key: Key('provider_chip_${desc.id.storageKey}'),
-                    label: Text(desc.displayName),
+                    label: Text(
+                      desc.displayName,
+                      style: TextStyle(
+                        color: selected
+                            ? palette.onAccentPrimary
+                            : palette.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     selected: selected,
                     onSelected: (_) => _switchActiveProvider(desc.id),
                   );
                 }).toList(),
               ),
               const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: NookColors.surfaceElevated,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      activeDesc.apiKeyPortalHint,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Colors.white70,
-                      ),
-                    ),
-                    if (activeDesc.networkHint.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 4),
-                      Text(
-                        '网络：${activeDesc.networkHint}',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: NookColors.warmAmber,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+              _HintInfoBox(
+                portalHint: activeDesc.apiKeyPortalHint,
+                networkHint: activeDesc.networkHint,
               ),
               const SizedBox(height: 14),
               TextField(
                 key: const Key('settings_primary_api_key_field'),
                 controller: _rtKeyCtrl,
                 obscureText: true,
+                style: TextStyle(color: palette.textPrimary),
                 decoration: InputDecoration(
                   labelText: activeDesc.id == AiProviderId.doubao
                       ? '火山方舟 ARK API Key（每日笔记 / 备用 Key）'
@@ -333,6 +361,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _rtAppIdCtrl,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: const InputDecoration(
                     labelText: '豆包实时语音 App ID (X-Api-App-ID)',
                     hintText: '火山引擎语音控制台获取',
@@ -342,6 +371,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 TextField(
                   controller: _rtAccessKeyCtrl,
                   obscureText: true,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: const InputDecoration(
                     labelText: '豆包实时语音 Access Key (X-Api-Access-Key)',
                     hintText: '留空时自动尝试使用上方 ARK API Key',
@@ -350,6 +380,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _rtResourceIdCtrl,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: const InputDecoration(
                     labelText: 'Resource ID (X-Api-Resource-Id)',
                     hintText: 'volc.speech.dialog',
@@ -359,6 +390,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const SizedBox(height: 12),
               TextField(
                 controller: _rtModelCtrl,
+                style: TextStyle(color: palette.textPrimary),
                 decoration: InputDecoration(
                   labelText: '实时语音模型 / 资源 ID',
                   hintText: activeDesc.defaultRealtimeModel,
@@ -371,7 +403,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   runSpacing: 6,
                   children: activeDesc.realtimeModelSuggestions.map((String m) {
                     return ActionChip(
-                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                      label: Text(
+                        m,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textPrimary,
+                        ),
+                      ),
                       onPressed: () => setState(() => _rtModelCtrl.text = m),
                     );
                   }).toList(),
@@ -380,6 +418,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const SizedBox(height: 12),
               TextField(
                 controller: _llmModelCtrl,
+                style: TextStyle(color: palette.textPrimary),
                 decoration: InputDecoration(
                   labelText: '每日笔记 LLM 模型名',
                   hintText: activeDesc.defaultLlmModel,
@@ -392,7 +431,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   runSpacing: 6,
                   children: activeDesc.llmModelSuggestions.map((String m) {
                     return ActionChip(
-                      label: Text(m, style: const TextStyle(fontSize: 11.5)),
+                      label: Text(
+                        m,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textPrimary,
+                        ),
+                      ),
                       onPressed: () => setState(() => _llmModelCtrl.text = m),
                     );
                   }).toList(),
@@ -401,13 +446,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const SizedBox(height: 12),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: const Text(
+                title: Text(
                   '高级端点地址配置',
-                  style: TextStyle(fontSize: 13.5, color: Colors.white70),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textSecondary,
+                  ),
                 ),
                 children: <Widget>[
                   TextField(
                     controller: _rtUrlCtrl,
+                    style: TextStyle(color: palette.textPrimary),
                     decoration: const InputDecoration(
                       labelText: '实时 WebSocket 地址',
                     ),
@@ -415,6 +465,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _llmUrlCtrl,
+                    style: TextStyle(color: palette.textPrimary),
                     decoration: const InputDecoration(
                       labelText: 'LLM API Base URL',
                     ),
@@ -423,6 +474,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     const SizedBox(height: 10),
                     TextField(
                       controller: _refVoiceCtrl,
+                      style: TextStyle(color: palette.textPrimary),
                       decoration: const InputDecoration(
                         labelText: '参考音频路径（可选）',
                       ),
@@ -431,17 +483,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const SizedBox(height: 8),
                 ],
               ),
-              const Divider(height: 24, color: NookColors.borderSubtle),
+              Divider(height: 24, color: palette.divider),
 
               // ── Optional Independent Note Provider Toggle ─────────────────
               SwitchListTile(
                 key: const Key('settings_separate_note_provider_switch'),
                 contentPadding: EdgeInsets.zero,
-                title: const Text('每日笔记使用独立模型'),
+                title: Text(
+                  '每日笔记使用独立模型',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 subtitle: Text(
                   settings.useSeparateNoteProvider
                       ? '当前单独使用：${noteDesc.displayName}'
                       : '当前与实时语音共用：${activeDesc.displayName}',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
                 ),
                 value: settings.useSeparateNoteProvider,
                 onChanged: (bool enabled) async {
@@ -465,37 +527,79 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   children: AiProviderRegistry.noteLlmProviders.map((
                     AiProviderDescriptor desc,
                   ) {
+                    final selected = desc.id == settings.noteProvider;
                     return ChoiceChip(
                       key: Key('note_provider_chip_${desc.id.storageKey}'),
-                      label: Text(desc.shortName),
-                      selected: desc.id == settings.noteProvider,
+                      label: Text(
+                        desc.shortName,
+                        style: TextStyle(
+                          color: selected
+                              ? palette.onAccentPrimary
+                              : palette.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      selected: selected,
                       onSelected: (_) => _switchNoteProvider(desc.id),
                     );
                   }).toList(),
                 ),
                 const SizedBox(height: 12),
+                _HintInfoBox(
+                  portalHint: noteDesc.apiKeyPortalHint,
+                  networkHint: noteDesc.networkHint,
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: _noteUrlCtrl,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: InputDecoration(
                     labelText: '${noteDesc.displayName} Base URL',
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
+                  key: const Key('settings_note_api_key_field'),
                   controller: _noteKeyCtrl,
                   obscureText: true,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: InputDecoration(
                     labelText: '${noteDesc.displayName} API Key',
+                    hintText: noteDesc.apiKeyHint,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
+                  key: const Key('settings_note_model_field'),
                   controller: _noteModelCtrl,
+                  style: TextStyle(color: palette.textPrimary),
                   decoration: InputDecoration(
                     labelText: '${noteDesc.displayName} 模型名',
                     hintText: noteDesc.defaultLlmModel,
                   ),
                 ),
+                if (noteDesc.llmModelSuggestions.length > 1) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: noteDesc.llmModelSuggestions.map((String m) {
+                      return ActionChip(
+                        key: Key('note_model_chip_$m'),
+                        label: Text(
+                          m,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: () =>
+                            setState(() => _noteModelCtrl.text = m),
+                      );
+                    }).toList(),
+                  ),
+                ],
               ],
               const SizedBox(height: 16),
               Row(
@@ -504,7 +608,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     child: FilledButton(
                       key: const Key('settings_save_keys_btn'),
                       onPressed: _saveModelConfig,
-                      child: const Text('保存配置'),
+                      child: const Text(
+                        '保存配置',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -527,17 +634,39 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             children: <Widget>[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('提示词前缀与显式缓存复用'),
-                subtitle: const Text(
-                  'Google 自动启用 slidingWindow 压缩与 cachedContents；豆包自动走 Responses 前缀缓存',
+                title: Text(
+                  '提示词前缀与显式缓存复用',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  'Google 自动启用 slidingWindow 与 cachedContents；DeepSeek 自动统计硬盘前缀缓存；豆包自动走 Responses 缓存',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
                 ),
                 value: settings.enablePromptCaching,
                 onChanged: controller.setEnablePromptCaching,
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('语音静音门控省流'),
-                subtitle: const Text('静音超过 1.6s 后自动降频保活，减少无效音频 Token 消耗'),
+                title: Text(
+                  '语音静音门控省流',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '静音超过 1.6s 后自动降频保活，减少无效音频 Token 消耗',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
                 value: settings.enableSilenceGate,
                 onChanged: controller.setEnableSilenceGate,
               ),
@@ -547,17 +676,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: NookColors.listeningTeal.withValues(alpha: 0.12),
+                    color: palette.accentPrimary.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: NookColors.listeningTeal.withValues(alpha: 0.35),
+                      color: palette.accentPrimary.withValues(alpha: 0.4),
                     ),
                   ),
                   child: Text(
                     '最近统计：${lastMetrics.toReadableSummary()}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12.5,
-                      color: NookColors.listeningTeal,
+                      fontWeight: FontWeight.w600,
+                      color: palette.accentPrimary,
                     ),
                   ),
                 ),
@@ -593,7 +723,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const SizedBox(height: 14),
                 Text(
                   '${activeDesc.displayName} 音色选择',
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textSecondary,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 ...activeDesc.voiceOptions.map((AiVoiceOption preset) {
@@ -605,15 +739,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           ? Icons.radio_button_checked_rounded
                           : Icons.radio_button_off_rounded,
                       color: selected
-                          ? NookColors.listeningTeal
-                          : Colors.white38,
+                          ? palette.accentPrimary
+                          : palette.textMuted,
                     ),
-                    title: Text(preset.name),
+                    title: Text(
+                      preset.name,
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     subtitle: Text(
                       preset.description,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
-                        color: Colors.white60,
+                        color: palette.textSecondary,
                       ),
                     ),
                     onTap: () =>
@@ -623,8 +763,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('舞台下方展示轻字幕'),
-                subtitle: const Text('通话中渐隐展示 1~2 行实时字幕'),
+                title: Text(
+                  '舞台下方展示轻字幕',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '通话中渐隐展示 1~2 行实时字幕',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
                 value: settings.showLiveSubtitle,
                 onChanged: controller.setShowLiveSubtitle,
               ),
@@ -644,7 +796,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   children: styles.map((NoteStyle style) {
                     final selected = settings.defaultNoteStyleId == style.id;
                     return ChoiceChip(
-                      label: Text(style.name),
+                      label: Text(
+                        style.name,
+                        style: TextStyle(
+                          color: selected
+                              ? palette.onAccentPrimary
+                              : palette.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       selected: selected,
                       onSelected: (_) =>
                           controller.setDefaultNoteStyle(style.id),
@@ -654,8 +814,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('每日总结提醒'),
-                subtitle: Text('提醒时间：每晚 ${settings.dailyReminderTime}'),
+                title: Text(
+                  '每日总结提醒',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '提醒时间：每晚 ${settings.dailyReminderTime}',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
                 value: settings.dailyReminderEnabled,
                 onChanged: (bool value) =>
                     controller.setDailyReminder(enabled: value),
@@ -677,7 +849,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     '${_stats!.messageCount} 条语音字幕 · '
                     '${_stats!.noteCount} 篇每日笔记 · '
                     '${_stats!.customStyleCount} 个自定义文风',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                    style: TextStyle(
+                      color: palette.textSecondary,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
                   ),
                 ),
               Row(
@@ -693,9 +869,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   Expanded(
                     child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: NookColors.dangerRed,
+                        foregroundColor: palette.danger,
                         side: BorderSide(
-                          color: NookColors.dangerRed.withValues(alpha: 0.45),
+                          color: palette.danger.withValues(alpha: 0.5),
                         ),
                       ),
                       onPressed: _confirmClearAllData,
@@ -707,6 +883,51 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HintInfoBox extends StatelessWidget {
+  const _HintInfoBox({required this.portalHint, required this.networkHint});
+
+  final String portalHint;
+  final String networkHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.nookPalette;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            portalHint,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.45,
+              color: palette.textSecondary,
+            ),
+          ),
+          if (networkHint.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 5),
+            Text(
+              '网络：$networkHint',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: palette.accentWarm,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -726,6 +947,7 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
@@ -734,15 +956,20 @@ class _SectionCard extends StatelessWidget {
           children: <Widget>[
             Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 16.5,
                 fontWeight: FontWeight.w700,
+                color: palette.textPrimary,
               ),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 4),
             Text(
               subtitle,
-              style: const TextStyle(fontSize: 12.5, color: Colors.white60),
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: palette.textSecondary,
+              ),
             ),
             const SizedBox(height: 14),
             ...children,

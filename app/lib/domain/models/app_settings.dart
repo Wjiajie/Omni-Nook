@@ -3,6 +3,25 @@ import 'package:flutter/foundation.dart';
 import 'avatar_models.dart';
 import 'provider_models.dart';
 
+/// User-selectable app appearance mode persisted in local preferences.
+enum AppThemeMode {
+  system('system', '跟随系统'),
+  light('light', '白天'),
+  dark('dark', '黑夜');
+
+  const AppThemeMode(this.storageKey, this.displayName);
+
+  final String storageKey;
+  final String displayName;
+
+  static AppThemeMode fromStorageKey(String? raw) {
+    return AppThemeMode.values.firstWhere(
+      (AppThemeMode e) => e.storageKey == raw || e.name == raw,
+      orElse: () => AppThemeMode.system,
+    );
+  }
+}
+
 @immutable
 class AppSettings {
   AppSettings({
@@ -11,6 +30,7 @@ class AppSettings {
     this.dailyReminderEnabled = true,
     this.dailyReminderTime = '22:00',
     this.showLiveSubtitle = true,
+    this.themeMode = AppThemeMode.system,
     this.activeProvider = AiProviderId.google,
     Map<AiProviderId, ProviderProfileConfig>? providerProfiles,
     this.useSeparateNoteProvider = false,
@@ -29,6 +49,7 @@ class AppSettings {
   final bool dailyReminderEnabled;
   final String dailyReminderTime;
   final bool showLiveSubtitle;
+  final AppThemeMode themeMode;
 
   /// Primary provider powering realtime full-duplex voice (and daily notes by default).
   final AiProviderId activeProvider;
@@ -70,6 +91,7 @@ class AppSettings {
     bool? dailyReminderEnabled,
     String? dailyReminderTime,
     bool? showLiveSubtitle,
+    AppThemeMode? themeMode,
     AiProviderId? activeProvider,
     Map<AiProviderId, ProviderProfileConfig>? providerProfiles,
     bool? useSeparateNoteProvider,
@@ -83,6 +105,7 @@ class AppSettings {
       dailyReminderEnabled: dailyReminderEnabled ?? this.dailyReminderEnabled,
       dailyReminderTime: dailyReminderTime ?? this.dailyReminderTime,
       showLiveSubtitle: showLiveSubtitle ?? this.showLiveSubtitle,
+      themeMode: themeMode ?? this.themeMode,
       activeProvider: activeProvider ?? this.activeProvider,
       providerProfiles: providerProfiles ?? this.providerProfiles,
       useSeparateNoteProvider:

@@ -247,6 +247,53 @@ class DoubaoArkCacheStrategy implements ProviderCacheStrategy {
   }
 }
 
+class DeepSeekCacheStrategy implements ProviderCacheStrategy {
+  const DeepSeekCacheStrategy();
+
+  @override
+  AiProviderId get providerId => AiProviderId.deepseek;
+
+  @override
+  int get explicitCacheMinTokens => 1024;
+
+  @override
+  Map<String, Object?> buildRealtimeCacheOptions({
+    required bool enabled,
+    String? resumptionHandle,
+  }) {
+    return const <String, Object?>{};
+  }
+
+  @override
+  CacheUsageMetrics? parseUsageMetrics(
+    Map<String, Object?> rawJson, {
+    bool explicitCacheReused = false,
+  }) {
+    final usage = rawJson['usage'];
+    if (usage is! Map) return null;
+    final details = usage['prompt_tokens_details'];
+    final cachedTokens =
+        (usage['prompt_cache_hit_tokens'] as num?)?.toInt() ??
+        (details is Map ? (details['cached_tokens'] as num?)?.toInt() : null) ??
+        0;
+    final missTokens = (usage['prompt_cache_miss_tokens'] as num?)?.toInt();
+    final promptTokens =
+        (usage['prompt_tokens'] as num?)?.toInt() ??
+        (missTokens != null ? cachedTokens + missTokens : 0);
+    final outputTokens = (usage['completion_tokens'] as num?)?.toInt() ?? 0;
+    if (promptTokens == 0 && cachedTokens == 0 && outputTokens == 0) {
+      return null;
+    }
+    return CacheUsageMetrics(
+      providerLabel: 'DeepSeek',
+      promptTokens: promptTokens,
+      cachedTokens: cachedTokens,
+      outputTokens: outputTokens,
+      explicitCacheReused: explicitCacheReused,
+    );
+  }
+}
+
 class OpenAiCompatibleCacheStrategy implements ProviderCacheStrategy {
   const OpenAiCompatibleCacheStrategy(this.providerId, this.label);
 
@@ -302,6 +349,7 @@ class PromptCacheOptimizer {
           AiProviderId.minicpm,
           'MiniCPM-o',
         ),
+        AiProviderId.deepseek: const DeepSeekCacheStrategy(),
         AiProviderId.customOpenAi: const OpenAiCompatibleCacheStrategy(
           AiProviderId.customOpenAi,
           'OpenAI 兼容',

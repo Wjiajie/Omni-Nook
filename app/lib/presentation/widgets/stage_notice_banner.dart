@@ -17,22 +17,20 @@ class StageNoticeBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.nookPalette;
     final (IconData icon, Color accent) = switch (notice.type) {
       StageNoticeType.noteReady => (
         Icons.auto_stories_rounded,
-        NookColors.warmAmber,
+        palette.accentWarm,
       ),
       StageNoticeType.reconnecting => (
         Icons.wifi_tethering_error_rounded,
-        const Color(0xFFF3C969),
+        palette.isDark ? const Color(0xFFF3C969) : const Color(0xFFB56E08),
       ),
-      StageNoticeType.error => (
-        Icons.error_outline_rounded,
-        NookColors.dangerRed,
-      ),
+      StageNoticeType.error => (Icons.error_outline_rounded, palette.danger),
       StageNoticeType.info => (
         Icons.auto_awesome_rounded,
-        NookColors.listeningTeal,
+        palette.accentPrimary,
       ),
     };
 
@@ -42,14 +40,14 @@ class StageNoticeBanner extends StatelessWidget {
         margin: const EdgeInsets.symmetric(horizontal: 16),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: NookColors.surfaceElevated.withValues(alpha: 0.94),
+          color: palette.surfaceElevated.withValues(alpha: 0.96),
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: accent.withValues(alpha: 0.45)),
-          boxShadow: const <BoxShadow>[
+          border: Border.all(color: accent.withValues(alpha: 0.55)),
+          boxShadow: <BoxShadow>[
             BoxShadow(
-              color: Color(0x4D000000),
+              color: palette.notebookShadow,
               blurRadius: 18,
-              offset: Offset(0, 8),
+              offset: const Offset(0, 8),
             ),
           ],
         ),
@@ -72,20 +70,21 @@ class StageNoticeBanner extends StatelessWidget {
                 children: <Widget>[
                   Text(
                     notice.title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      color: palette.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     notice.subtitle,
-                    maxLines: 2,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.white.withValues(alpha: 0.72),
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: palette.textSecondary,
                     ),
                   ),
                 ],
@@ -100,7 +99,10 @@ class StageNoticeBanner extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   minimumSize: const Size(0, 34),
                 ),
-                child: Text(notice.actionLabel!),
+                child: Text(
+                  notice.actionLabel!,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
               ),
             ],
             IconButton(
@@ -108,7 +110,7 @@ class StageNoticeBanner extends StatelessWidget {
               icon: Icon(
                 Icons.close_rounded,
                 size: 18,
-                color: Colors.white.withValues(alpha: 0.55),
+                color: palette.textMuted,
               ),
               visualDensity: VisualDensity.compact,
             ),

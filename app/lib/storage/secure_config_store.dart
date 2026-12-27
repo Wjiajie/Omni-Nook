@@ -92,6 +92,7 @@ class SecureConfigStore {
   static const _kDailyReminderEnabled = 'pref_daily_reminder_enabled';
   static const _kDailyReminderTime = 'pref_daily_reminder_time';
   static const _kShowLiveSubtitle = 'pref_show_live_subtitle';
+  static const _kThemeMode = 'pref_theme_mode';
   static const _kActiveProvider = 'pref_active_provider';
   static const _kUseSeparateNoteProvider = 'pref_use_separate_note_provider';
   static const _kNoteProvider = 'pref_note_provider';
@@ -101,6 +102,10 @@ class SecureConfigStore {
   // Legacy keys cleaned/migrated into MiniCPM profile once
   static const _kLegacyMinicpmUrl = 'pref_minicpm_realtime_url';
   static const _kLegacyMinicpmKey = 'secret_minicpm_api_key';
+  static const _kOldMinicpmOmniUrl =
+      'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=omni';
+  static const _kNewMinicpmAudioUrl =
+      'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio';
 
   String _prefKey(AiProviderId id, String field) =>
       'pref_provider_${id.storageKey}_$field';
@@ -132,6 +137,19 @@ class SecureConfigStore {
         realtimeUrl = prefs.getString(_kLegacyMinicpmUrl) ?? realtimeUrl;
       }
 
+      var llmModel =
+          prefs.getString(_prefKey(id, 'llm_model')) ?? defaults.llmModel;
+
+      // Migrate old MiniCPM defaults that broke pure-audio calls & case-sensitive LLM API.
+      if (id == AiProviderId.minicpm) {
+        if (realtimeUrl.trim() == _kOldMinicpmOmniUrl) {
+          realtimeUrl = _kNewMinicpmAudioUrl;
+        }
+        if (llmModel.trim() == 'minicpm-o-5.5') {
+          llmModel = 'MiniCPM-o-5.5';
+        }
+      }
+
       profiles[id] = ProviderProfileConfig(
         providerId: id,
         apiKey: apiKey,
@@ -142,8 +160,7 @@ class SecureConfigStore {
             prefs.getString(_prefKey(id, 'rt_voice')) ?? defaults.realtimeVoice,
         llmBaseUrl:
             prefs.getString(_prefKey(id, 'llm_url')) ?? defaults.llmBaseUrl,
-        llmModel:
-            prefs.getString(_prefKey(id, 'llm_model')) ?? defaults.llmModel,
+        llmModel: llmModel,
         realtimeAppId:
             prefs.getString(_prefKey(id, 'rt_app_id')) ??
             defaults.realtimeAppId,
@@ -167,6 +184,7 @@ class SecureConfigStore {
       dailyReminderEnabled: prefs.getBool(_kDailyReminderEnabled) ?? true,
       dailyReminderTime: prefs.getString(_kDailyReminderTime) ?? '22:00',
       showLiveSubtitle: prefs.getBool(_kShowLiveSubtitle) ?? true,
+      themeMode: AppThemeMode.fromStorageKey(prefs.getString(_kThemeMode)),
       activeProvider: AiProviderId.fromStorageKey(
         prefs.getString(_kActiveProvider),
       ),
@@ -188,6 +206,7 @@ class SecureConfigStore {
     await prefs.setBool(_kDailyReminderEnabled, settings.dailyReminderEnabled);
     await prefs.setString(_kDailyReminderTime, settings.dailyReminderTime);
     await prefs.setBool(_kShowLiveSubtitle, settings.showLiveSubtitle);
+    await prefs.setString(_kThemeMode, settings.themeMode.storageKey);
     await prefs.setString(_kActiveProvider, settings.activeProvider.storageKey);
     await prefs.setBool(
       _kUseSeparateNoteProvider,

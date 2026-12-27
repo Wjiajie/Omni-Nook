@@ -7,6 +7,7 @@ enum AiProviderId {
   google('google', 'Google Gemini'),
   doubao('doubao', '豆包 Doubao'),
   minicpm('minicpm', 'MiniCPM-o 5.5'),
+  deepseek('deepseek', 'DeepSeek'),
   customOpenAi('custom_openai', '自定义 OpenAI 兼容');
 
   const AiProviderId(this.storageKey, this.displayName);
@@ -186,7 +187,7 @@ abstract final class AiProviderRegistry {
     supportsVisionInCall: true,
     supportsPromptCaching: true,
     defaultRealtimeUrl:
-        'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=omni',
+        'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio',
     defaultRealtimeModel: 'MiniCPM-o-5.5',
     realtimeModelSuggestions: <String>['MiniCPM-o-5.5'],
     defaultRealtimeVoice: 'zh',
@@ -194,13 +195,35 @@ abstract final class AiProviderRegistry {
       AiVoiceOption(id: 'zh', name: '中文默认音色 (zh)', description: '通过参考音频语言选择'),
       AiVoiceOption(id: 'en', name: '英文默认音色 (en)', description: '英文口语自然陪伴'),
     ],
-    realtimeOutputSampleRate: 16000,
+    realtimeOutputSampleRate: 24000,
     defaultLlmBaseUrl: 'https://api.modelbest.cn/v1',
-    defaultLlmModel: 'minicpm-o-5.5',
-    llmModelSuggestions: <String>['minicpm-o-5.5'],
+    defaultLlmModel: 'MiniCPM-o-5.5',
+    llmModelSuggestions: <String>['MiniCPM-o-5.5', 'MiniCPM5-15B-A2.5B'],
     apiKeyHint: 'ModelBest API Key',
     apiKeyPortalHint: '前往 platform.modelbest.cn 控制台申请（支持自建 vLLM-Omni 端点）',
     networkHint: '国内直连，亦支持填写局域网自建 ws:// 端点',
+  );
+
+  static const AiProviderDescriptor deepseek = AiProviderDescriptor(
+    id: AiProviderId.deepseek,
+    displayName: 'DeepSeek',
+    shortName: 'DeepSeek',
+    supportsRealtime: false,
+    supportsVisionInCall: false,
+    supportsPromptCaching: true,
+    defaultRealtimeUrl: '',
+    defaultRealtimeModel: '',
+    realtimeModelSuggestions: <String>[],
+    defaultRealtimeVoice: '',
+    voiceOptions: <AiVoiceOption>[],
+    realtimeOutputSampleRate: 24000,
+    defaultLlmBaseUrl: 'https://api.deepseek.com',
+    defaultLlmModel: 'deepseek-flash',
+    llmModelSuggestions: <String>['deepseek-flash', 'deepseek-v4-pro'],
+    apiKeyHint: 'sk-...',
+    apiKeyPortalHint:
+        '前往 DeepSeek 开放平台 (platform.deepseek.com) 创建 API Key，支持自动硬盘前缀缓存降费',
+    networkHint: '国内直连低延迟，无需代理',
   );
 
   static const AiProviderDescriptor customOpenAi = AiProviderDescriptor(
@@ -227,6 +250,7 @@ abstract final class AiProviderRegistry {
     google,
     doubao,
     minicpm,
+    deepseek,
     customOpenAi,
   ];
 
@@ -234,13 +258,14 @@ abstract final class AiProviderRegistry {
       <AiProviderDescriptor>[google, doubao, minicpm];
 
   static const List<AiProviderDescriptor> noteLlmProviders =
-      <AiProviderDescriptor>[google, doubao, minicpm, customOpenAi];
+      <AiProviderDescriptor>[google, doubao, minicpm, deepseek, customOpenAi];
 
   static AiProviderDescriptor of(AiProviderId id) {
     return switch (id) {
       AiProviderId.google => google,
       AiProviderId.doubao => doubao,
       AiProviderId.minicpm => minicpm,
+      AiProviderId.deepseek => deepseek,
       AiProviderId.customOpenAi => customOpenAi,
     };
   }
@@ -329,7 +354,7 @@ class ProviderProfileConfig {
         realtimeAppId.trim().isNotEmpty &&
             effectiveRealtimeAccessKey.isNotEmpty,
       AiProviderId.google || AiProviderId.minicpm => apiKey.trim().isNotEmpty,
-      AiProviderId.customOpenAi => false,
+      AiProviderId.deepseek || AiProviderId.customOpenAi => false,
     };
   }
 
