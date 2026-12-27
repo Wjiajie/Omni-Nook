@@ -659,10 +659,13 @@ class StageController extends Notifier<StageUiState> {
       state = state.copyWith(
         connectionState: conn,
         liveSubtitle:
-            conn == CallConnectionState.connected &&
-                state.liveSubtitle.startsWith('正在连接')
+            conn == CallConnectionState.error ||
+                conn == CallConnectionState.idle
             ? ''
-            : (update.statusBanner ?? state.liveSubtitle),
+            : (conn == CallConnectionState.connected &&
+                      state.liveSubtitle.startsWith('正在连接')
+                  ? ''
+                  : (update.statusBanner ?? state.liveSubtitle)),
         avatarSnapshot: state.avatarSnapshot.copyWith(
           isReconnecting: reconnecting,
           state:

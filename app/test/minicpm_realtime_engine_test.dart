@@ -10,6 +10,8 @@ import 'package:omni_nook/core/session/realtime_session_client.dart';
 import 'package:omni_nook/core/session/semantic_v5_session_engine.dart';
 import 'package:omni_nook/domain/models/call_models.dart';
 import 'package:omni_nook/domain/models/provider_models.dart';
+import 'package:omni_nook/storage/secure_config_store.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 class _FakeSink implements WebSocketSink {
@@ -142,6 +144,57 @@ void main() {
         visionEnabled: true,
       );
       expect(omniUri.queryParameters['mode'], 'omni');
+    });
+
+    test('rewrites legacy platform.modelbest.cn?duplex=1 URI and marks HTTP 200/404 fatal', () async {
+      final legacy = ProviderProfileConfig.defaultsFor(AiProviderId.minicpm)
+          .copyWith(
+            apiKey: 'mb-key',
+            realtimeUrl: 'wss://platform.modelbest.cn/v1/realtime?duplex=1',
+          );
+      final fixed = SemanticV5SessionEngine.buildEffectiveUri(
+        legacy,
+        visionEnabled: false,
+      );
+      expect(fixed.host, 'api.modelbest.cn');
+      expect(fixed.path, '/v1/realtime');
+      expect(fixed.queryParameters.containsKey('duplex'), isFalse);
+      expect(fixed.queryParameters['mode'], 'audio');
+      expect(fixed.queryParameters['model'], 'MiniCPM-o-5.5');
+      expect(fixed.queryParameters['ref_audio_lang'], 'zh');
+
+      expect(
+        SemanticV5SessionEngine.isFatalError(
+          message: 'WebSocketException: Connection was not upgraded to websocket, HTTP status code: 200',
+        ),
+        isTrue,
+      );
+      expect(
+        SemanticV5SessionEngine.isFatalError(message: 'HTTP status code: 404'),
+        isTrue,
+      );
+
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'pref_minicpm_realtime_url':
+            'wss://platform.modelbest.cn/v1/realtime?duplex=1',
+        'pref_provider_minicpm_rt_url':
+            'wss://platform.modelbest.cn/v1/realtime?duplex=1',
+        'pref_provider_minicpm_llm_model': 'minicpm-o-5.5',
+      });
+      final store = SecureConfigStore(secretVault: InMemorySecretVault());
+      final loaded = await store.load();
+      final minicpm = loaded.profileOf(AiProviderId.minicpm);
+      expect(
+        minicpm.realtimeUrl,
+        'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio',
+      );
+      expect(minicpm.llmModel, 'MiniCPM-o-5.5');
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString('pref_provider_minicpm_rt_url'),
+        'wss://api.modelbest.cn/v1/realtime?model=MiniCPM-o-5.5&mode=audio',
+      );
+      expect(prefs.getString('pref_minicpm_realtime_url'), isNull);
     });
 
     test('gates media until session.created, encodes float32 LE, enforces ACK, and decodes 24kHz audio', () async {
