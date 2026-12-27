@@ -317,7 +317,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             subtitle: '默认语音通话与每日笔记共用同一家 API；密钥仅存系统 Keychain / Keystore',
             children: <Widget>[
               Wrap(
-                spacing: 8,
+                spacing: 6,
                 runSpacing: 8,
                 children: AiProviderRegistry.realtimeProviders.map((
                   AiProviderDescriptor desc,
@@ -325,9 +325,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   final selected = desc.id == settings.activeProvider;
                   return ChoiceChip(
                     key: Key('provider_chip_${desc.id.storageKey}'),
+                    visualDensity: VisualDensity.compact,
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
                     label: Text(
                       desc.displayName,
                       style: TextStyle(
+                        fontSize: 12.5,
                         color: selected
                             ? palette.onAccentPrimary
                             : palette.textPrimary,

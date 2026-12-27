@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Legacy static accent/surface constants kept for shaders, avatars, and tests.
@@ -288,6 +289,9 @@ class NookTheme {
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         foregroundColor: palette.textPrimary,
+        systemOverlayStyle: brightness == Brightness.dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
@@ -353,6 +357,7 @@ class NookTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       chipTheme: ChipThemeData(
+        checkmarkColor: palette.onAccentPrimary,
         labelStyle: TextStyle(
           color: palette.textPrimary,
           fontSize: 12.5,
