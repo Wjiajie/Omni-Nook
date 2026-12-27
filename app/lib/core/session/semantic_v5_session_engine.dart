@@ -105,8 +105,17 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     final rawUrl = config.realtimeUrl.trim().isNotEmpty
         ? config.realtimeUrl.trim()
         : AiProviderRegistry.minicpm.defaultRealtimeUrl;
-    final parsed = Uri.parse(rawUrl);
+    var parsed = Uri.parse(rawUrl);
     final params = Map<String, String>.from(parsed.queryParameters);
+    if (parsed.host == 'platform.modelbest.cn') {
+      parsed = parsed.replace(
+        host: 'api.modelbest.cn',
+        path: parsed.path.isEmpty ? '/v1/realtime' : parsed.path,
+      );
+      params.remove('duplex');
+    } else if (params['duplex'] == '1') {
+      params.remove('duplex');
+    }
     params['mode'] = visionEnabled ? 'omni' : 'audio';
 
     final voice = config.realtimeVoice.trim();
@@ -152,6 +161,8 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
       '401',
       '402',
       '403',
+      'http status code: 200',
+      'http status code: 404',
       'unauthorized',
       'forbidden',
       'payment required',

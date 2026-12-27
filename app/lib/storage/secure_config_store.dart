@@ -140,13 +140,22 @@ class SecureConfigStore {
       var llmModel =
           prefs.getString(_prefKey(id, 'llm_model')) ?? defaults.llmModel;
 
-      // Migrate old MiniCPM defaults that broke pure-audio calls & case-sensitive LLM API.
+      // Migrate broken legacy portal URL / omni default / lowercase LLM model and persist immediately.
       if (id == AiProviderId.minicpm) {
-        if (realtimeUrl.trim() == _kOldMinicpmOmniUrl) {
+        final trimmedUrl = realtimeUrl.trim();
+        final parsedRt = Uri.tryParse(trimmedUrl);
+        final isLegacyBrokenUrl =
+            trimmedUrl == _kOldMinicpmOmniUrl ||
+            parsedRt?.host == 'platform.modelbest.cn' ||
+            trimmedUrl.contains('duplex=1');
+        if (isLegacyBrokenUrl) {
           realtimeUrl = _kNewMinicpmAudioUrl;
+          await prefs.setString(_prefKey(id, 'rt_url'), realtimeUrl);
+          await prefs.remove(_kLegacyMinicpmUrl);
         }
         if (llmModel.trim() == 'minicpm-o-5.5') {
           llmModel = 'MiniCPM-o-5.5';
+          await prefs.setString(_prefKey(id, 'llm_model'), llmModel);
         }
       }
 
