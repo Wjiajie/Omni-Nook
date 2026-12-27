@@ -405,5 +405,81 @@ void main() {
       await sub.cancel();
       await engine.dispose();
     });
+
+    test('attaches bundled preset WAV as tts_prompt_audio and auto-downgrades if rejected', () async {
+      final uris = <Uri>[];
+      final sockets = <_FakeWebSocketChannel>[];
+      final fakeWav = Uint8List.fromList(<int>[82, 73, 70, 70, 1, 2, 3, 4]);
+      final engine = SemanticV5SessionEngine(
+        voiceAssetLoader: (String path) async =>
+            path.endsWith('en-male.wav') ? fakeWav : null,
+        channelFactory: (Uri uri, Map<String, dynamic> headers) {
+          uris.add(uri);
+          final ws = _FakeWebSocketChannel();
+          sockets.add(ws);
+          return ws;
+        },
+      );
+      final updates = <SessionInboundUpdate>[];
+      final sub = engine.updates.listen(updates.add);
+
+      await engine.connect(
+        config: ProviderProfileConfig.defaultsFor(AiProviderId.minicpm)
+            .copyWith(apiKey: 'test-key', realtimeVoice: 'en-male'),
+        prompt: const StructuredPromptPayload(staticPrefix: 'sys'),
+        tools: const <O5ToolDefinition>[],
+      );
+
+      expect(uris.first.queryParameters['ref_audio_lang'], 'en');
+      final firstInit =
+          jsonDecode(sockets.first.sentMessages.first) as Map<String, Object?>;
+      final firstPayload = firstInit['payload']! as Map<String, Object?>;
+      final ttsRef = firstPayload['tts_prompt_audio']! as Map<String, Object?>;
+      expect(ttsRef['source'], 'base64');
+      expect(ttsRef['format'], 'wav');
+      expect(ttsRef['data'], base64Encode(fakeWav));
+
+      // Simulate server rejecting tts_prompt_audio -> auto-downgrades & reconnects without it!
+      sockets.first.pushServerJson(<String, Object?>{
+        'type': 'error',
+        'error': <String, Object?>{
+          'code': 'invalid_request_error',
+          'message': 'tts_prompt_audio is not supported on this endpoint',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(sockets.length, 2);
+      final secondInit =
+          jsonDecode(sockets.last.sentMessages.first) as Map<String, Object?>;
+      final secondPayload = secondInit['payload']! as Map<String, Object?>;
+      expect(secondPayload.containsKey('tts_prompt_audio'), isFalse);
+
+      // Default zh voice omits tts_prompt_audio from the start.
+      final defaultSockets = <_FakeWebSocketChannel>[];
+      final defaultEngine = SemanticV5SessionEngine(
+        voiceAssetLoader: (_) async => fakeWav,
+        channelFactory: (Uri uri, Map<String, dynamic> headers) {
+          final ws = _FakeWebSocketChannel();
+          defaultSockets.add(ws);
+          return ws;
+        },
+      );
+      await defaultEngine.connect(
+        config: ProviderProfileConfig.defaultsFor(AiProviderId.minicpm)
+            .copyWith(apiKey: 'test-key', realtimeVoice: 'zh'),
+        prompt: const StructuredPromptPayload(staticPrefix: 'sys'),
+        tools: const <O5ToolDefinition>[],
+      );
+      final defaultPayload =
+          (jsonDecode(defaultSockets.first.sentMessages.first)
+                  as Map<String, Object?>)['payload']!
+              as Map<String, Object?>;
+      expect(defaultPayload.containsKey('tts_prompt_audio'), isFalse);
+
+      await sub.cancel();
+      await defaultEngine.dispose();
+      await engine.dispose();
+    });
   });
 }

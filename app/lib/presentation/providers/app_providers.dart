@@ -269,7 +269,6 @@ class StageController extends Notifier<StageUiState> {
   StreamSubscription<BusMessage>? _busSub;
 
   Timer? _durationTimer;
-  Timer? _cameraTickTimer;
   Timer? _interruptPulseTimer;
   CameraController? _cameraController;
   List<CameraDescription> _availableCameras = const <CameraDescription>[];
@@ -302,7 +301,6 @@ class StageController extends Notifier<StageUiState> {
 
     ref.onDispose(() {
       _durationTimer?.cancel();
-      _cameraTickTimer?.cancel();
       _interruptPulseTimer?.cancel();
       _sessionSub?.cancel();
       _audioSub?.cancel();
@@ -960,7 +958,6 @@ class StageController extends Notifier<StageUiState> {
 
     state = state.copyWith(isCameraEnabled: true);
     await _initCameraController();
-    _startDuFlexFrameSamplingLoop();
     if (state.isCallActive && _session is SemanticV5SessionEngine) {
       unawaited((_session! as SemanticV5SessionEngine).setVisionMode(true));
     }
@@ -975,7 +972,6 @@ class StageController extends Notifier<StageUiState> {
 
   void requestHighDetailCameraFrame() {
     _frameSampler.requestHighDetailFrame();
-    unawaited(_captureAndQueueFrame(forceHighDetail: true));
   }
 
   Future<void> _initCameraController() async {
@@ -984,13 +980,25 @@ class StageController extends Notifier<StageUiState> {
       if (_availableCameras.isEmpty) return;
       final desc =
           _availableCameras[_selectedCameraIndex % _availableCameras.length];
-      await _cameraController?.dispose();
+      final oldController = _cameraController;
+      _cameraController = null;
+      if (oldController != null) {
+        if (oldController.value.isStreamingImages) {
+          await oldController.stopImageStream();
+        }
+        await oldController.dispose();
+      }
+      final formatGroup = defaultTargetPlatform == TargetPlatform.iOS
+          ? ImageFormatGroup.bgra8888
+          : ImageFormatGroup.yuv420;
       final controller = CameraController(
         desc,
         ResolutionPreset.medium,
         enableAudio: false,
+        imageFormatGroup: formatGroup,
       );
       await controller.initialize();
+      await controller.startImageStream(_onCameraImage);
       _cameraController = controller;
       state = state.copyWith(isCameraEnabled: true);
     } catch (_) {
@@ -998,47 +1006,79 @@ class StageController extends Notifier<StageUiState> {
     }
   }
 
-  void _startDuFlexFrameSamplingLoop() {
-    _cameraTickTimer?.cancel();
-    _cameraTickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (state.isCameraEnabled && state.isCallActive) {
-        unawaited(_captureAndQueueFrame());
-      }
-    });
-  }
-
-  Future<void> _captureAndQueueFrame({bool forceHighDetail = false}) async {
-    if (_capturingCameraFrame || !_sessionReadyForMedia) return;
-    final controller = _cameraController;
-    if (controller == null || !controller.value.isInitialized) return;
+  void _onCameraImage(CameraImage image) {
+    if (!state.isCameraEnabled ||
+        !state.isCallActive ||
+        !_sessionReadyForMedia ||
+        _capturingCameraFrame ||
+        !_frameSampler.shouldSampleNow()) {
+      return;
+    }
+    if (image.planes.isEmpty) return;
 
     _capturingCameraFrame = true;
     try {
-      final file = await controller.takePicture();
-      final rawBytes = await file.readAsBytes();
-      final encoded = _frameSampler.compressAndTrack(
-        rawBytes,
-        forceHighDetail: forceHighDetail,
+      final desc = _availableCameras.isNotEmpty
+          ? _availableCameras[_selectedCameraIndex % _availableCameras.length]
+          : null;
+      final isBgra =
+          image.format.group == ImageFormatGroup.bgra8888 ||
+          image.planes.length == 1;
+      final plane0 = image.planes.first;
+      final encoded = _frameSampler.compressRawFrame(
+        width: image.width,
+        height: image.height,
+        format: isBgra
+            ? RawCameraPixelFormat.bgra8888
+            : RawCameraPixelFormat.yuv420,
+        plane0Bytes: plane0.bytes,
+        plane0BytesPerRow: plane0.bytesPerRow,
+        uBytes: !isBgra && image.planes.length > 1
+            ? image.planes[1].bytes
+            : null,
+        vBytes: !isBgra && image.planes.length > 2
+            ? image.planes[2].bytes
+            : null,
+        uvRowStride: !isBgra && image.planes.length > 1
+            ? image.planes[1].bytesPerRow
+            : null,
+        uvPixelStride: !isBgra && image.planes.length > 1
+            ? image.planes[1].bytesPerPixel
+            : null,
+        sensorOrientation: defaultTargetPlatform == TargetPlatform.iOS
+            ? 0
+            : (desc?.sensorOrientation ?? 0),
+        isFrontCamera: desc?.lensDirection == CameraLensDirection.front,
       );
       if (encoded != null) {
-        await _session?.sendAudioUnit(
-          pcm16Mono16k: Uint8List(0),
-          jpegFrameBase64: encoded,
+        unawaited(
+          _session?.sendAudioUnit(
+            pcm16Mono16k: Uint8List(0),
+            jpegFrameBase64: encoded,
+          ),
         );
       }
     } catch (_) {
-      // Ignore single-frame capture contention.
+      // Ignore single-frame stream conversion contention.
     } finally {
       _capturingCameraFrame = false;
     }
   }
 
   Future<void> _disableCameraInternal() async {
-    _cameraTickTimer?.cancel();
-    _cameraTickTimer = null;
     _frameSampler.reset();
-    await _cameraController?.dispose();
+    final controller = _cameraController;
     _cameraController = null;
+    if (controller != null) {
+      try {
+        if (controller.value.isStreamingImages) {
+          await controller.stopImageStream();
+        }
+      } catch (_) {
+        // Ignore stream shutdown errors during hang-up.
+      }
+      await controller.dispose();
+    }
   }
 
   Future<void> _persistTranscript(TranscriptRole role, String text) async {

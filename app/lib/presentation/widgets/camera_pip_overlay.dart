@@ -120,7 +120,7 @@ class _CameraPipOverlayState extends State<CameraPipOverlay> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Text(
-                    '1fps 去重',
+                    '静音采样',
                     style: TextStyle(
                       fontSize: 9.5,
                       color: NookColors.listeningTeal,
