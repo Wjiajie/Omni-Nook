@@ -192,8 +192,34 @@ abstract final class AiProviderRegistry {
     realtimeModelSuggestions: <String>['MiniCPM-o-5.5'],
     defaultRealtimeVoice: 'zh',
     voiceOptions: <AiVoiceOption>[
-      AiVoiceOption(id: 'zh', name: '中文默认音色 (zh)', description: '通过参考音频语言选择'),
-      AiVoiceOption(id: 'en', name: '英文默认音色 (en)', description: '英文口语自然陪伴'),
+      AiVoiceOption(
+        id: 'zh',
+        name: '官方默认中文 (zh)',
+        description: '使用云端默认中文参考音色（零额外上传）',
+      ),
+      AiVoiceOption(
+        id: 'zh-female-bright',
+        name: '明亮甜美女声',
+        description: '轻快灵动，日常聊天首选',
+      ),
+      AiVoiceOption(
+        id: 'zh-female-calm',
+        name: '温柔知性女声',
+        description: '舒缓柔和，适合晚间倾诉',
+      ),
+      AiVoiceOption(
+        id: 'zh-male-young',
+        name: '清爽少年男声',
+        description: '阳光自然，元气陪伴',
+      ),
+      AiVoiceOption(
+        id: 'zh-male-deep',
+        name: '沉稳磁性男声',
+        description: '低沉电台感，安抚解压',
+      ),
+      AiVoiceOption(id: 'en', name: '官方默认英文 (en)', description: '使用云端默认英文参考音色'),
+      AiVoiceOption(id: 'en-female', name: '自然英文女声', description: '清晰英式口语'),
+      AiVoiceOption(id: 'en-male', name: '自然英文男声', description: '沉稳英式男声'),
     ],
     realtimeOutputSampleRate: 24000,
     defaultLlmBaseUrl: 'https://api.modelbest.cn/v1',

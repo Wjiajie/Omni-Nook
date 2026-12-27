@@ -630,7 +630,134 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           const SizedBox(height: 16),
 
-          // ── 2. Prompt Caching & Cost Optimization ────────────────────────
+          // ── 2. Companion & Voice Customization ───────────────────────────
+          _SectionCard(
+            title: '伙伴与音色定制',
+            subtitle: '选择默认虚拟形象与当前引擎（${activeDesc.displayName}）的语音音色',
+            children: <Widget>[
+              SegmentedButton<AvatarSkinType>(
+                segments: const <ButtonSegment<AvatarSkinType>>[
+                  ButtonSegment<AvatarSkinType>(
+                    value: AvatarSkinType.aura,
+                    icon: Icon(Icons.blur_on_rounded),
+                    label: Text('流动光晕'),
+                  ),
+                  ButtonSegment<AvatarSkinType>(
+                    value: AvatarSkinType.pet,
+                    icon: Icon(Icons.pets_rounded),
+                    label: Text('可爱小动物'),
+                  ),
+                ],
+                selected: <AvatarSkinType>{settings.defaultAvatar},
+                onSelectionChanged: (Set<AvatarSkinType> selected) {
+                  controller.setDefaultAvatar(selected.first);
+                },
+              ),
+              if (activeDesc.voiceOptions.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 14),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '${activeDesc.shortName} 音色选择',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.accentPrimary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(
+                          color: palette.accentPrimary.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Text(
+                        '当前：${activeDesc.voiceOptions.firstWhere((AiVoiceOption o) => o.id == activeProfile.realtimeVoice, orElse: () => activeDesc.voiceOptions.first).name}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: palette.accentPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...activeDesc.voiceOptions.map((AiVoiceOption preset) {
+                  final selected = activeProfile.realtimeVoice == preset.id;
+                  return ListTile(
+                    key: Key('voice_option_${preset.id}'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      color: selected
+                          ? palette.accentPrimary
+                          : palette.textMuted,
+                    ),
+                    title: Text(
+                      preset.name,
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      preset.description,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                    onTap: () async {
+                      await controller.setVoiceForActiveProvider(preset.id);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..clearSnackBars()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text('已切换音色：${preset.name}（下次拨通生效）'),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                    },
+                  );
+                }),
+              ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  '舞台下方展示轻字幕',
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '通话中渐隐展示 1~2 行实时字幕',
+                  style: TextStyle(
+                    color: palette.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
+                value: settings.showLiveSubtitle,
+                onChanged: controller.setShowLiveSubtitle,
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // ── 3. Prompt Caching & Cost Optimization ────────────────────────
           _SectionCard(
             title: '缓存命中率与降费优化',
             subtitle: '按服务商自动注入前缀缓存、显式缓存句柄复用与静音门控省流',
@@ -695,94 +822,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
               ],
-            ],
-          ),
-          const SizedBox(height: 16),
-
-          // ── 3. Companion Customization ───────────────────────────────────
-          _SectionCard(
-            title: '伙伴定制',
-            subtitle: '选择启动默认虚拟形象与当前服务商音色',
-            children: <Widget>[
-              SegmentedButton<AvatarSkinType>(
-                segments: const <ButtonSegment<AvatarSkinType>>[
-                  ButtonSegment<AvatarSkinType>(
-                    value: AvatarSkinType.aura,
-                    icon: Icon(Icons.blur_on_rounded),
-                    label: Text('流动光晕'),
-                  ),
-                  ButtonSegment<AvatarSkinType>(
-                    value: AvatarSkinType.pet,
-                    icon: Icon(Icons.pets_rounded),
-                    label: Text('可爱小动物'),
-                  ),
-                ],
-                selected: <AvatarSkinType>{settings.defaultAvatar},
-                onSelectionChanged: (Set<AvatarSkinType> selected) {
-                  controller.setDefaultAvatar(selected.first);
-                },
-              ),
-              if (activeDesc.voiceOptions.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 14),
-                Text(
-                  '${activeDesc.displayName} 音色选择',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: palette.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                ...activeDesc.voiceOptions.map((AiVoiceOption preset) {
-                  final selected = activeProfile.realtimeVoice == preset.id;
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      selected
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_off_rounded,
-                      color: selected
-                          ? palette.accentPrimary
-                          : palette.textMuted,
-                    ),
-                    title: Text(
-                      preset.name,
-                      style: TextStyle(
-                        color: palette.textPrimary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      preset.description,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: palette.textSecondary,
-                      ),
-                    ),
-                    onTap: () =>
-                        controller.setVoiceForActiveProvider(preset.id),
-                  );
-                }),
-              ],
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '舞台下方展示轻字幕',
-                  style: TextStyle(
-                    color: palette.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                subtitle: Text(
-                  '通话中渐隐展示 1~2 行实时字幕',
-                  style: TextStyle(
-                    color: palette.textSecondary,
-                    fontSize: 12.5,
-                  ),
-                ),
-                value: settings.showLiveSubtitle,
-                onChanged: controller.setShowLiveSubtitle,
-              ),
             ],
           ),
           const SizedBox(height: 16),

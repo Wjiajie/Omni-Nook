@@ -312,6 +312,20 @@ void main() {
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester, 250);
 
+      // 5b. Switch voice option in Settings and verify persistence
+      await _scrollToAndPump(
+        tester,
+        find.byKey(const Key('voice_option_Aoede')),
+      );
+      await tester.tap(find.byKey(const Key('voice_option_Aoede')));
+      await _flushRealAsync(tester, 100);
+      await _pumpTransition(tester, 200);
+      final savedSettings = await tester.runAsync(configStore.load);
+      expect(
+        savedSettings!.profileOf(AiProviderId.google).realtimeVoice,
+        'Aoede',
+      );
+
       // 6. Return to Stage, place call, send text, and hang up
       ScaffoldMessenger.of(
         tester.element(find.byKey(const Key('settings_save_keys_btn'))),
@@ -344,11 +358,10 @@ void main() {
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester, 250);
 
-      // 7. Open Skeuomorphic Notebook Daily Notes & generate today note via DeepSeek
+      // 7. Open Cute Flip-Book Diary & generate today note via DeepSeek
       await tester.tap(find.byKey(const Key('stage_notes_btn')));
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester);
-      expect(find.textContaining('DeepSeek · deepseek-flash'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('notes_generate_today_btn')));
       await _flushRealAsync(tester, 150);
@@ -367,7 +380,11 @@ void main() {
       expect(updatedRow!.single.contentMarkdown, contains('- [x] 明天测试语音'));
       expect(updatedRow.single.isEditedByUser, isTrue);
 
-      // 9. Manual create note, search filter + clear button reactivity
+      // 9. Manual create note -> page flip between pages -> search filter & clear
+      // Ensure strictly later second-precision Drift timestamp than step 8's update.
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1100)),
+      );
       await tester.tap(find.byKey(const Key('notes_manual_create_btn')));
       await _pumpTransition(tester, 250);
       await tester.enterText(
@@ -382,6 +399,17 @@ void main() {
       await _flushRealAsync(tester, 120);
       await _pumpTransition(tester, 250);
       expect(find.text('咖啡馆灵感'), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget);
+
+      // Flip to second page and back
+      await tester.tap(find.byKey(const Key('notes_next_page_btn_0')));
+      await _pumpTransition(tester, 450);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.text('DeepSeek 复盘信'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('notes_prev_page_btn_1')));
+      await _pumpTransition(tester, 450);
+      expect(find.text('1 / 2'), findsOneWidget);
+      expect(find.text('咖啡馆灵感'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('notes_search_field')),
@@ -390,15 +418,19 @@ void main() {
       await _flushRealAsync(tester, 120);
       await _pumpTransition(tester, 250);
       expect(find.text('咖啡馆灵感'), findsOneWidget);
-      expect(find.text('DeepSeek 复盘信'), findsNothing);
+      expect(find.text('1 / 1'), findsOneWidget);
       expect(find.byKey(const Key('notes_search_clear_btn')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('notes_search_clear_btn')));
       await _flushRealAsync(tester, 120);
       await _pumpTransition(tester, 250);
-      expect(find.text('DeepSeek 复盘信'), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget);
 
       // 10. Edit manual note
+      ScaffoldMessenger.of(
+        tester.element(find.byKey(const Key('notes_search_field'))),
+      ).clearSnackBars();
+      await _pumpTransition(tester, 450);
       final allRows = await tester.runAsync(
         () => memoryDb.getRecentDailyNotes(limit: 5),
       );
@@ -406,7 +438,7 @@ void main() {
         (DailyNote n) => n.title == '咖啡馆灵感',
       );
       await tester.tap(find.byKey(Key('note_edit_btn_${manualNote.id}')));
-      await _pumpTransition(tester, 250);
+      await _pumpTransition(tester, 350);
       await tester.enterText(
         find.byKey(const Key('edit_note_title_field')),
         '咖啡馆灵感（修订）',
@@ -417,6 +449,10 @@ void main() {
       expect(find.text('咖啡馆灵感（修订）'), findsOneWidget);
 
       // 11. Delete manual note with confirmation
+      ScaffoldMessenger.of(
+        tester.element(find.byKey(const Key('notes_search_field'))),
+      ).clearSnackBars();
+      await _pumpTransition(tester, 450);
       await tester.tap(find.byKey(Key('note_delete_btn_${manualNote.id}')));
       await _pumpTransition(tester, 250);
       await tester.tap(find.byKey(const Key('confirm_delete_note_btn')));
@@ -424,8 +460,17 @@ void main() {
       await _pumpTransition(tester, 250);
       expect(find.text('咖啡馆灵感（修订）'), findsNothing);
 
-      // 12. Create custom style via inline bar
-      await tester.ensureVisible(find.byKey(const Key('notes_add_style_btn')));
+      // 12. Open style bottom sheet (shows active engine) & create custom style
+      ScaffoldMessenger.of(
+        tester.element(find.byKey(const Key('notes_search_field'))),
+      ).clearSnackBars();
+      await _pumpTransition(tester, 450);
+      final remainingNote = (await tester.runAsync(
+        () => memoryDb.getRecentDailyNotes(limit: 1),
+      ))!.single;
+      await tester.tap(find.byKey(Key('note_style_btn_${remainingNote.id}')));
+      await _pumpTransition(tester, 250);
+      expect(find.textContaining('DeepSeek · deepseek-flash'), findsOneWidget);
       await tester.tap(find.byKey(const Key('notes_add_style_btn')));
       await _pumpTransition(tester, 250);
       await tester.enterText(

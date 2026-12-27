@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -27,8 +28,10 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   SemanticV5SessionEngine({
     WebSocketChannel Function(Uri uri, Map<String, dynamic> headers)?
     channelFactory,
+    Future<Uint8List?> Function(String assetPath)? voiceAssetLoader,
     this.initTimeout = defaultInitTimeout,
-  }) : _channelFactory = channelFactory ?? _defaultChannelFactory;
+  }) : _channelFactory = channelFactory ?? _defaultChannelFactory,
+       _voiceAssetLoader = voiceAssetLoader ?? _defaultVoiceAssetLoader;
 
   static WebSocketChannel _defaultChannelFactory(
     Uri uri,
@@ -40,6 +43,25 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
       pingInterval: const Duration(seconds: 15),
     );
   }
+
+  static Future<Uint8List?> _defaultVoiceAssetLoader(String assetPath) async {
+    try {
+      final data = await rootBundle.load(assetPath);
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Bundled open-source 16 kHz mono PCM16 reference clips from OpenBMB/CPM-o-Desktop.
+  static const Map<String, String> presetVoiceAssetPaths = <String, String>{
+    'zh-female-bright': 'assets/voices/zh-female-bright.wav',
+    'zh-female-calm': 'assets/voices/zh-female-calm.wav',
+    'zh-male-young': 'assets/voices/zh-male-young.wav',
+    'zh-male-deep': 'assets/voices/zh-male-deep.wav',
+    'en-female': 'assets/voices/en-female.wav',
+    'en-male': 'assets/voices/en-male.wav',
+  };
 
   /// Minimal valid 1×1 black JPEG base64 fallback so `omni` mode always satisfies
   /// `video_frames.length == 1` even before the camera captures its first frame.
@@ -53,6 +75,7 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
 
   final WebSocketChannel Function(Uri uri, Map<String, dynamic> headers)
   _channelFactory;
+  final Future<Uint8List?> Function(String assetPath) _voiceAssetLoader;
   final Duration initTimeout;
 
   final StreamController<SessionInboundUpdate> _updates =
@@ -74,6 +97,9 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
   int? _inFlightStartedUnitIndex;
   String? _lastServerErrorCode;
   String? _lastServerErrorMessage;
+  O5AudioBase64WavRef? _cachedPresetVoiceRef;
+  bool _sentPresetVoiceAudio = false;
+  bool _skipPresetVoiceAudio = false;
 
   bool _manualDisconnect = false;
   bool _fatalStopped = false;
@@ -126,9 +152,10 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     params['mode'] = visionEnabled ? 'omni' : 'audio';
 
     final voice = config.realtimeVoice.trim();
-    if (!params.containsKey('ref_audio_lang') &&
-        (voice == 'zh' || voice == 'en')) {
-      params['ref_audio_lang'] = voice;
+    if (!params.containsKey('ref_audio_lang')) {
+      params['ref_audio_lang'] = (voice == 'en' || voice.startsWith('en-'))
+          ? 'en'
+          : 'zh';
     }
     if (!params.containsKey('model') &&
         config.realtimeModel.trim().isNotEmpty) {
@@ -209,8 +236,20 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     ];
     _lastTools = tools;
     _lastVideoFrame = null;
+    _cachedPresetVoiceRef = null;
+    _sentPresetVoiceAudio = false;
+    _skipPresetVoiceAudio = false;
     _reconnectAttempts = 0;
     _unitSeq = 0;
+    if (config.referenceVoicePath.trim().isEmpty) {
+      final assetPath = presetVoiceAssetPaths[config.realtimeVoice.trim()];
+      if (assetPath != null) {
+        final wavBytes = await _voiceAssetLoader(assetPath);
+        if (wavBytes != null && wavBytes.isNotEmpty) {
+          _cachedPresetVoiceRef = O5AudioBase64WavRef(base64Encode(wavBytes));
+        }
+      }
+    }
     await _openSocket();
   }
 
@@ -363,16 +402,61 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
     final sink = _channel?.sink;
     if (config == null || sink == null) return;
 
+    final customPath = config.referenceVoicePath.trim();
+    final O5AudioRef? ttsPromptAudio;
+    if (customPath.isNotEmpty) {
+      ttsPromptAudio = O5AudioPathRef(customPath);
+      _sentPresetVoiceAudio = false;
+    } else if (!_skipPresetVoiceAudio && _cachedPresetVoiceRef != null) {
+      ttsPromptAudio = _cachedPresetVoiceRef;
+      _sentPresetVoiceAudio = true;
+    } else {
+      ttsPromptAudio = null;
+      _sentPresetVoiceAudio = false;
+    }
+
     final initEvent = O5SessionInitEvent(
       segments: _lastSegments,
       tools: _lastTools,
       inputMode: _visionEnabled ? 'omni' : 'audio',
       decodingPolicy: 'constrained_decoding',
-      ttsPromptAudio: config.referenceVoicePath.trim().isNotEmpty
-          ? O5AudioPathRef(config.referenceVoicePath.trim())
-          : null,
+      ttsPromptAudio: ttsPromptAudio,
     );
     sink.add(initEvent.encode());
+  }
+
+  bool _shouldDowngradePresetVoice(String? code, String? message) {
+    if (!_sentPresetVoiceAudio || _skipPresetVoiceAudio || _sessionReady) {
+      return false;
+    }
+    final combined = '${code ?? ''} ${message ?? ''}'.toLowerCase();
+    return combined.contains('tts_prompt_audio') ||
+        combined.contains('audio') ||
+        combined.contains('unsupported') ||
+        combined.contains('invalid_request');
+  }
+
+  Future<void> _downgradePresetVoiceAndReconnect() async {
+    _skipPresetVoiceAudio = true;
+    _sentPresetVoiceAudio = false;
+    _switchingMode = true;
+    try {
+      _cancelInitTimeoutWatchdog();
+      _reconnectTimer?.cancel();
+      await _socketSub?.cancel();
+      _socketSub = null;
+      await _channel?.sink.close();
+      _channel = null;
+    } finally {
+      _switchingMode = false;
+    }
+    _emit(
+      const SessionInboundUpdate(
+        connectionState: CallConnectionState.connecting,
+        statusBanner: '当前服务端不支持自定义参考音色，已自动切回默认音色…',
+      ),
+    );
+    await _openSocket();
   }
 
   String _composeDisconnectReason({int? closeCode, String? closeReason}) {
@@ -435,6 +519,10 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
           final detail = event.message != null && event.message!.isNotEmpty
               ? '${event.reason}: ${event.message}'
               : event.reason;
+          if (_shouldDowngradePresetVoice(event.reason, detail)) {
+            unawaited(_downgradePresetVoiceAndReconnect());
+            return;
+          }
           if (isFatalError(code: event.reason, message: detail)) {
             _failFatally('会话被服务端关闭（$detail）');
           } else {
@@ -500,6 +588,10 @@ class SemanticV5SessionEngine implements RealtimeSessionClient {
         case O5ServerErrorEvent():
           _lastServerErrorCode = event.code;
           _lastServerErrorMessage = event.message;
+          if (_shouldDowngradePresetVoice(event.code, event.message)) {
+            unawaited(_downgradePresetVoiceAndReconnect());
+            return;
+          }
           final formatted = event.code != null && event.code!.isNotEmpty
               ? '[${event.code}] ${event.message}'
               : event.message;

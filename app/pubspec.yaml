@@ -82,6 +82,12 @@ flutter:
 
   assets:
     - assets/rive/
+    - assets/voices/
+
+  fonts:
+    - family: NookHandwriting
+      fonts:
+        - asset: assets/fonts/ZCOOLKuaiLe-Regular.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:
