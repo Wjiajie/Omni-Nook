@@ -1,0 +1,127 @@
+name: CI & Dual-Platform Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Format, Analyze & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.4
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Verify formatting
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run unit and widget tests
+        run: flutter test --reporter expanded
+
+  build-android:
+    name: Build Android Release APK
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Flutter 3.50.4
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p ../dist/android
+          cp build/app/outputs/flutter-apk/app-release.apk ../dist/android/Omni-Nook-android-release.apk
+          ls -lh ../dist/android/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Omni-Nook-android-release-apk
+          path: dist/android/Omni-Nook-android-release.apk
+          retention-days: 14
+
+  build-ios:
+    name: Build iOS Release Unsigned IPA
+    needs: test
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.4
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS Release app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p ../dist/ios/Payload
+          cp -R build/ios/iphoneos/Runner.app ../dist/ios/Payload/Runner.app
+          cd ../dist/ios
+          zip -qry Omni-Nook-ios-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh Omni-Nook-ios-unsigned.ipa
+
+      - name: Upload iOS unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Omni-Nook-ios-unsigned-ipa
+          path: dist/ios/Omni-Nook-ios-unsigned.ipa
+          retention-days: 14
