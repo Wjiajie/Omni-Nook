@@ -1,19 +1,22 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Lightweight silence gate with speech hangover & periodic keep-alive frames.
-/// Reduces unnecessary realtime audio token billing when the user is quiet while
-/// preserving natural end-of-speech context for server VAD.
+/// Lightweight silence gate with speech hangover & optional keep-alive frames.
+///
+/// By default [keepAliveInterval] is `null`, meaning pure silence transmits
+/// **zero** uplink PCM frames (0 audio input token billing on Gemini Live and
+/// Doubao V3 `input_mod: keep_alive`). Callers that require explicit audio
+/// keep-alive frames may pass a non-null [keepAliveInterval].
 class AudioTrafficOptimizer {
   AudioTrafficOptimizer({
     this.speechThreshold = 0.035,
     this.hangover = const Duration(milliseconds: 1600),
-    this.keepAliveInterval = const Duration(seconds: 4),
+    this.keepAliveInterval,
   });
 
   final double speechThreshold;
   final Duration hangover;
-  final Duration keepAliveInterval;
+  final Duration? keepAliveInterval;
 
   DateTime? _lastSpeechAt;
   DateTime? _lastSentAt;
@@ -56,8 +59,10 @@ class AudioTrafficOptimizer {
       return true;
     }
 
-    if (_lastSentAt == null ||
-        current.difference(_lastSentAt!) >= keepAliveInterval) {
+    final keepAlive = keepAliveInterval;
+    if (keepAlive != null &&
+        (_lastSentAt == null ||
+            current.difference(_lastSentAt!) >= keepAlive)) {
       _lastSentAt = current;
       _sentChunks += 1;
       return true;

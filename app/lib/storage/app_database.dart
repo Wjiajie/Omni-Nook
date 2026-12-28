@@ -57,21 +57,161 @@ class DailyNotes extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
+/// Persistent plugin enable/disable & config states (`PLUGIN_STATES` table).
+class PluginStates extends Table {
+  TextColumn get pluginId => text()();
+  BoolColumn get enabled => boolean().withDefault(const Constant(true))();
+  TextColumn get configJson => text().withDefault(const Constant('{}'))();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {pluginId};
+}
+
+/// Versioned snapshots of the virtual pet's persona document (`PET_SOUL.md`).
+class PetSoulRevisions extends Table {
+  TextColumn get id => text()();
+  TextColumn get markdownContent => text()();
+  TextColumn get changeNote => text().withDefault(const Constant(''))();
+  TextColumn get updatedBy =>
+      text().withDefault(const Constant('system'))(); // user | agent | system
+  DateTimeColumn get createdAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Mem0-inspired structured user facts & evolving preferences with conflict history.
+class UserFacts extends Table {
+  TextColumn get id => text()();
+  TextColumn get category =>
+      text()(); // preference|profile|relationship|habit|taboo|open_loop
+  TextColumn get factKey => text()();
+  TextColumn get factValue => text()();
+  RealColumn get confidence => real().withDefault(const Constant(0.85))();
+  TextColumn get status => text().withDefault(
+    const Constant('active'),
+  )(); // active|superseded|deleted
+  TextColumn get supersededBy => text().nullable()();
+  TextColumn get sourceConversationId => text().nullable()();
+  BoolColumn get pinned => boolean().withDefault(const Constant(false))();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Summarized episodic conversation memories indexed for SQLite FTS5 + Float32 Vector RRF.
+class EpisodicMemories extends Table {
+  TextColumn get id => text()();
+  TextColumn get conversationId => text().nullable()();
+  TextColumn get dateKey => text()();
+  TextColumn get summary => text()();
+  TextColumn get keywords => text().withDefault(const Constant(''))();
+  TextColumn get entities => text().withDefault(const Constant(''))();
+  TextColumn get emotionTag => text().withDefault(const Constant(''))();
+  BlobColumn get embeddingBytes => blob().nullable()();
+  IntColumn get embeddingDim => integer().withDefault(const Constant(0))();
+  DateTimeColumn get createdAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Rich multimodal moments (camera snapshots, quotes, mood stamps) captured for Scrapbook.
+class ScrapbookMoments extends Table {
+  TextColumn get id => text()();
+  TextColumn get dateKey => text()();
+  TextColumn get caption => text()();
+  TextColumn get quote => text().withDefault(const Constant(''))();
+  TextColumn get moodTag => text().withDefault(const Constant('微光时刻'))();
+  TextColumn get imagePath => text().nullable()();
+  TextColumn get imageBase64Thumb => text().nullable()();
+  DateTimeColumn get createdAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Daily user physical/emotional battery logs (1..5) for Energy-Aware Schedule plugin.
+class EnergyLogs extends Table {
+  TextColumn get id => text()();
+  TextColumn get dateKey => text()();
+  IntColumn get level => integer()(); // 1..5
+  TextColumn get moodNote => text().withDefault(const Constant(''))();
+  DateTimeColumn get recordedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Flexible energy-tagged schedule blocks with optional native system calendar sync ID.
+class ScheduleBlocks extends Table {
+  TextColumn get id => text()();
+  TextColumn get dateKey => text()();
+  TextColumn get title => text()();
+  TextColumn get notes => text().withDefault(const Constant(''))();
+  DateTimeColumn get startAt => dateTime().nullable()();
+  IntColumn get durationMin => integer().withDefault(const Constant(30))();
+  TextColumn get energyCost =>
+      text().withDefault(const Constant('medium'))(); // low | medium | high
+  TextColumn get flexibility => text().withDefault(
+    const Constant('flexible'),
+  )(); // fixed | flexible | optional
+  TextColumn get status => text().withDefault(
+    const Constant('pending'),
+  )(); // pending | proposed | completed | deferred
+  TextColumn get externalCalendarEventId => text().nullable()();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
 class StorageStats {
   const StorageStats({
     required this.conversationCount,
     required this.messageCount,
     required this.noteCount,
     required this.customStyleCount,
+    this.userFactCount = 0,
+    this.episodicMemoryCount = 0,
+    this.scrapbookMomentCount = 0,
+    this.scheduleBlockCount = 0,
   });
 
   final int conversationCount;
   final int messageCount;
   final int noteCount;
   final int customStyleCount;
+  final int userFactCount;
+  final int episodicMemoryCount;
+  final int scrapbookMomentCount;
+  final int scheduleBlockCount;
 }
 
-@DriftDatabase(tables: [Conversations, Messages, NoteStyles, DailyNotes])
+class FtsMemoryHit {
+  const FtsMemoryHit({required this.memoryId, required this.rankScore});
+
+  final String memoryId;
+  final double rankScore;
+}
+
+@DriftDatabase(
+  tables: [
+    Conversations,
+    Messages,
+    NoteStyles,
+    DailyNotes,
+    PluginStates,
+    PetSoulRevisions,
+    UserFacts,
+    EpisodicMemories,
+    ScrapbookMoments,
+    EnergyLogs,
+    ScheduleBlocks,
+  ],
+)
 class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor])
     : super(executor ?? _openDefaultConnection());
@@ -81,12 +221,13 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) async {
       await m.createAll();
+      await _ensureFtsTables();
       await seedBuiltinNoteStyles();
     },
     onUpgrade: (Migrator m, int from, int to) async {
@@ -99,13 +240,35 @@ class AppDatabase extends _$AppDatabase {
           // Ignore if running on an older SQLite build or column already removed.
         }
       }
+      if (from < 3) {
+        await m.createTable(pluginStates);
+        await m.createTable(petSoulRevisions);
+        await m.createTable(userFacts);
+        await m.createTable(episodicMemories);
+        await m.createTable(scrapbookMoments);
+        await m.createTable(energyLogs);
+        await m.createTable(scheduleBlocks);
+      }
+      await _ensureFtsTables();
       await seedBuiltinNoteStyles();
     },
     beforeOpen: (OpeningDetails details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      await _ensureFtsTables();
       await seedBuiltinNoteStyles();
     },
   );
+
+  Future<void> _ensureFtsTables() async {
+    try {
+      await customStatement(
+        'CREATE VIRTUAL TABLE IF NOT EXISTS episodic_memories_fts '
+        'USING fts5(memory_id UNINDEXED, searchable_text, tokenize=\'unicode61\')',
+      );
+    } catch (_) {
+      // Fallback gracefully if an embedded SQLite build omits FTS5.
+    }
+  }
 
   static const List<({String id, String name, String prompt})>
   builtinStyleSeeds = [
@@ -220,6 +383,471 @@ class AppDatabase extends _$AppDatabase {
           ..limit(limit))
         .get()
         .then((rows) => rows.reversed.toList());
+  }
+
+  // ── Plugin States ──────────────────────────────────────────────────────────
+
+  Stream<List<PluginState>> watchPluginStates() {
+    return select(pluginStates).watch();
+  }
+
+  Future<List<PluginState>> getAllPluginStates() {
+    return select(pluginStates).get();
+  }
+
+  Future<PluginState?> getPluginState(String pluginId) {
+    return (select(
+      pluginStates,
+    )..where((p) => p.pluginId.equals(pluginId))).getSingleOrNull();
+  }
+
+  Future<void> upsertPluginState({
+    required String pluginId,
+    required bool enabled,
+    String? configJson,
+  }) async {
+    final existing = await getPluginState(pluginId);
+    await into(pluginStates).insertOnConflictUpdate(
+      PluginStatesCompanion.insert(
+        pluginId: pluginId,
+        enabled: Value(enabled),
+        configJson: Value(configJson ?? existing?.configJson ?? '{}'),
+        updatedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  // ── Pet Soul Revisions (`PET_SOUL.md`) ─────────────────────────────────────
+
+  Future<PetSoulRevision?> getLatestPetSoul() {
+    return (select(petSoulRevisions)
+          ..orderBy([(r) => OrderingTerm.desc(r.createdAt)])
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  Stream<PetSoulRevision?> watchLatestPetSoul() {
+    return (select(petSoulRevisions)
+          ..orderBy([(r) => OrderingTerm.desc(r.createdAt)])
+          ..limit(1))
+        .watchSingleOrNull();
+  }
+
+  Future<List<PetSoulRevision>> getPetSoulHistory({int limit = 15}) {
+    return (select(petSoulRevisions)
+          ..orderBy([(r) => OrderingTerm.desc(r.createdAt)])
+          ..limit(limit))
+        .get();
+  }
+
+  Future<void> insertPetSoulRevision({
+    required String id,
+    required String markdownContent,
+    required String changeNote,
+    required String updatedBy,
+    DateTime? createdAt,
+  }) async {
+    await into(petSoulRevisions).insertOnConflictUpdate(
+      PetSoulRevisionsCompanion.insert(
+        id: id,
+        markdownContent: markdownContent,
+        changeNote: Value(changeNote),
+        updatedBy: Value(updatedBy),
+        createdAt: createdAt ?? DateTime.now(),
+      ),
+    );
+  }
+
+  // ── User Facts & Preference Evolution ──────────────────────────────────────
+
+  Stream<List<UserFact>> watchActiveUserFacts({String? category}) {
+    final query = select(userFacts)
+      ..where((f) => f.status.equals('active'))
+      ..orderBy([
+        (f) => OrderingTerm.desc(f.pinned),
+        (f) => OrderingTerm.desc(f.updatedAt),
+      ]);
+    if (category != null && category.isNotEmpty) {
+      query.where((f) => f.category.equals(category));
+    }
+    return query.watch();
+  }
+
+  Future<List<UserFact>> getActiveUserFacts({
+    String? category,
+    int limit = 50,
+  }) {
+    final query = select(userFacts)
+      ..where((f) => f.status.equals('active'))
+      ..orderBy([
+        (f) => OrderingTerm.desc(f.pinned),
+        (f) => OrderingTerm.desc(f.updatedAt),
+      ])
+      ..limit(limit);
+    if (category != null && category.isNotEmpty) {
+      query.where((f) => f.category.equals(category));
+    }
+    return query.get();
+  }
+
+  Future<List<UserFact>> getUserFactHistory(String factKey) {
+    return (select(userFacts)
+          ..where((f) => f.factKey.equals(factKey))
+          ..orderBy([(f) => OrderingTerm.desc(f.updatedAt)]))
+        .get();
+  }
+
+  /// Mem0-style conflict-resolving upsert: if an active fact with the same
+  /// normalized [factKey] exists and differs in value, marks the old fact as
+  /// `superseded` pointing to the new [id].
+  Future<({UserFact saved, UserFact? superseded})> upsertUserFactWithConflict({
+    required String id,
+    required String category,
+    required String factKey,
+    required String factValue,
+    double confidence = 0.85,
+    String? sourceConversationId,
+    bool? pinned,
+    DateTime? now,
+  }) async {
+    final normalizedKey = factKey.trim().toLowerCase();
+    final trimmedValue = factValue.trim();
+    final timestamp = now ?? DateTime.now();
+
+    final existing =
+        await (select(userFacts)
+              ..where(
+                (f) =>
+                    f.factKey.equals(normalizedKey) & f.status.equals('active'),
+              )
+              ..orderBy([(f) => OrderingTerm.desc(f.updatedAt)])
+              ..limit(1))
+            .getSingleOrNull();
+
+    if (existing != null && existing.factValue.trim() == trimmedValue) {
+      await (update(userFacts)..where((f) => f.id.equals(existing.id))).write(
+        UserFactsCompanion(
+          category: Value(category),
+          confidence: Value(confidence),
+          pinned: Value(pinned ?? existing.pinned),
+          updatedAt: Value(timestamp),
+        ),
+      );
+      final refreshed = await (select(
+        userFacts,
+      )..where((f) => f.id.equals(existing.id))).getSingle();
+      return (saved: refreshed, superseded: null);
+    }
+
+    return transaction(() async {
+      if (existing != null) {
+        await (update(userFacts)..where((f) => f.id.equals(existing.id))).write(
+          UserFactsCompanion(
+            status: const Value('superseded'),
+            supersededBy: Value(id),
+            updatedAt: Value(timestamp),
+          ),
+        );
+      }
+
+      await into(userFacts).insertOnConflictUpdate(
+        UserFactsCompanion.insert(
+          id: id,
+          category: category,
+          factKey: normalizedKey,
+          factValue: trimmedValue,
+          confidence: Value(confidence),
+          status: const Value('active'),
+          sourceConversationId: Value(sourceConversationId),
+          pinned: Value(pinned ?? existing?.pinned ?? false),
+          updatedAt: timestamp,
+        ),
+      );
+
+      final inserted = await (select(
+        userFacts,
+      )..where((f) => f.id.equals(id))).getSingle();
+      return (saved: inserted, superseded: existing);
+    });
+  }
+
+  Future<void> setUserFactPinned(String id, bool pinned) async {
+    await (update(userFacts)..where((f) => f.id.equals(id))).write(
+      UserFactsCompanion(
+        pinned: Value(pinned),
+        updatedAt: Value(DateTime.now()),
+      ),
+    );
+  }
+
+  Future<void> softDeleteUserFact(String id) async {
+    await (update(userFacts)..where((f) => f.id.equals(id))).write(
+      UserFactsCompanion(
+        status: const Value('deleted'),
+        updatedAt: Value(DateTime.now()),
+      ),
+    );
+  }
+
+  // ── Episodic Memories & SQLite FTS5 Hybrid Index ───────────────────────────
+
+  Future<void> insertEpisodicMemory({
+    required String id,
+    String? conversationId,
+    required String dateKey,
+    required String summary,
+    required String keywords,
+    required String entities,
+    required String emotionTag,
+    required String tokenizedSearchText,
+    Uint8List? embeddingBytes,
+    int embeddingDim = 0,
+    DateTime? createdAt,
+  }) async {
+    await transaction(() async {
+      await into(episodicMemories).insertOnConflictUpdate(
+        EpisodicMemoriesCompanion.insert(
+          id: id,
+          conversationId: Value(conversationId),
+          dateKey: dateKey,
+          summary: summary,
+          keywords: Value(keywords),
+          entities: Value(entities),
+          emotionTag: Value(emotionTag),
+          embeddingBytes: Value(embeddingBytes),
+          embeddingDim: Value(embeddingDim),
+          createdAt: createdAt ?? DateTime.now(),
+        ),
+      );
+      try {
+        await customStatement(
+          'DELETE FROM episodic_memories_fts WHERE memory_id = ?',
+          <Object?>[id],
+        );
+        await customStatement(
+          'INSERT INTO episodic_memories_fts(memory_id, searchable_text) VALUES (?, ?)',
+          <Object?>[id, tokenizedSearchText],
+        );
+      } catch (_) {
+        // Ignore if FTS5 is unavailable in a custom SQLite runtime.
+      }
+    });
+  }
+
+  Stream<List<EpisodicMemory>> watchRecentEpisodicMemories({int limit = 40}) {
+    return (select(episodicMemories)
+          ..orderBy([(e) => OrderingTerm.desc(e.createdAt)])
+          ..limit(limit))
+        .watch();
+  }
+
+  Future<List<EpisodicMemory>> getAllEpisodicMemories({int limit = 2000}) {
+    return (select(episodicMemories)
+          ..orderBy([(e) => OrderingTerm.desc(e.createdAt)])
+          ..limit(limit))
+        .get();
+  }
+
+  Future<List<EpisodicMemory>> getEpisodicMemoriesByIds(List<String> ids) {
+    if (ids.isEmpty) return Future<List<EpisodicMemory>>.value(const []);
+    return (select(episodicMemories)..where((e) => e.id.isIn(ids))).get();
+  }
+
+  Future<List<FtsMemoryHit>> searchEpisodicMemoriesFts(
+    String ftsMatchQuery, {
+    int limit = 20,
+  }) async {
+    final q = ftsMatchQuery.trim();
+    if (q.isEmpty) return const <FtsMemoryHit>[];
+    try {
+      final rows = await customSelect(
+        'SELECT memory_id, bm25(episodic_memories_fts) AS score '
+        'FROM episodic_memories_fts '
+        'WHERE episodic_memories_fts MATCH ? '
+        'ORDER BY score ASC LIMIT ?',
+        variables: <Variable<Object>>[
+          Variable.withString(q),
+          Variable.withInt(limit),
+        ],
+      ).get();
+      return rows
+          .map(
+            (QueryRow r) => FtsMemoryHit(
+              memoryId: r.read<String>('memory_id'),
+              // SQLite bm25() returns more negative values for stronger hits.
+              rankScore: -(r.read<double>('score')),
+            ),
+          )
+          .toList();
+    } catch (_) {
+      return const <FtsMemoryHit>[];
+    }
+  }
+
+  Future<void> deleteEpisodicMemory(String id) async {
+    await transaction(() async {
+      await (delete(episodicMemories)..where((e) => e.id.equals(id))).go();
+      try {
+        await customStatement(
+          'DELETE FROM episodic_memories_fts WHERE memory_id = ?',
+          <Object?>[id],
+        );
+      } catch (_) {
+        // Ignore if FTS5 table is unavailable.
+      }
+    });
+  }
+
+  // ── Scrapbook Moments ──────────────────────────────────────────────────────
+
+  Future<void> insertScrapbookMoment({
+    required String id,
+    required String dateKey,
+    required String caption,
+    String quote = '',
+    String moodTag = '微光时刻',
+    String? imagePath,
+    String? imageBase64Thumb,
+    DateTime? createdAt,
+  }) async {
+    await into(scrapbookMoments).insertOnConflictUpdate(
+      ScrapbookMomentsCompanion.insert(
+        id: id,
+        dateKey: dateKey,
+        caption: caption,
+        quote: Value(quote),
+        moodTag: Value(moodTag),
+        imagePath: Value(imagePath),
+        imageBase64Thumb: Value(imageBase64Thumb),
+        createdAt: createdAt ?? DateTime.now(),
+      ),
+    );
+  }
+
+  Stream<List<ScrapbookMoment>> watchScrapbookMomentsForDate(String dateKey) {
+    return (select(scrapbookMoments)
+          ..where((m) => m.dateKey.equals(dateKey))
+          ..orderBy([(m) => OrderingTerm.desc(m.createdAt)]))
+        .watch();
+  }
+
+  Future<List<ScrapbookMoment>> getScrapbookMomentsForDate(String dateKey) {
+    return (select(scrapbookMoments)
+          ..where((m) => m.dateKey.equals(dateKey))
+          ..orderBy([(m) => OrderingTerm.asc(m.createdAt)]))
+        .get();
+  }
+
+  Future<void> deleteScrapbookMoment(String id) async {
+    await (delete(scrapbookMoments)..where((m) => m.id.equals(id))).go();
+  }
+
+  // ── Energy Logs & Schedule Blocks ──────────────────────────────────────────
+
+  Future<void> insertEnergyLog({
+    required String id,
+    required String dateKey,
+    required int level,
+    String moodNote = '',
+    DateTime? recordedAt,
+  }) async {
+    await into(energyLogs).insertOnConflictUpdate(
+      EnergyLogsCompanion.insert(
+        id: id,
+        dateKey: dateKey,
+        level: level.clamp(1, 5),
+        moodNote: Value(moodNote),
+        recordedAt: recordedAt ?? DateTime.now(),
+      ),
+    );
+  }
+
+  Stream<EnergyLog?> watchLatestEnergyLogForDate(String dateKey) {
+    return (select(energyLogs)
+          ..where((e) => e.dateKey.equals(dateKey))
+          ..orderBy([(e) => OrderingTerm.desc(e.recordedAt)])
+          ..limit(1))
+        .watchSingleOrNull();
+  }
+
+  Future<EnergyLog?> getLatestEnergyLogForDate(String dateKey) {
+    return (select(energyLogs)
+          ..where((e) => e.dateKey.equals(dateKey))
+          ..orderBy([(e) => OrderingTerm.desc(e.recordedAt)])
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  Future<void> upsertScheduleBlock({
+    required String id,
+    required String dateKey,
+    required String title,
+    String notes = '',
+    DateTime? startAt,
+    int durationMin = 30,
+    String energyCost = 'medium',
+    String flexibility = 'flexible',
+    String status = 'pending',
+    String? externalCalendarEventId,
+    DateTime? updatedAt,
+  }) async {
+    await into(scheduleBlocks).insertOnConflictUpdate(
+      ScheduleBlocksCompanion.insert(
+        id: id,
+        dateKey: dateKey,
+        title: title,
+        notes: Value(notes),
+        startAt: Value(startAt),
+        durationMin: Value(durationMin),
+        energyCost: Value(energyCost),
+        flexibility: Value(flexibility),
+        status: Value(status),
+        externalCalendarEventId: Value(externalCalendarEventId),
+        updatedAt: updatedAt ?? DateTime.now(),
+      ),
+    );
+  }
+
+  Stream<List<ScheduleBlock>> watchScheduleBlocksForDate(String dateKey) {
+    return (select(scheduleBlocks)
+          ..where((s) => s.dateKey.equals(dateKey))
+          ..orderBy([
+            (s) => OrderingTerm.asc(s.startAt),
+            (s) => OrderingTerm.desc(s.updatedAt),
+          ]))
+        .watch();
+  }
+
+  Future<List<ScheduleBlock>> getScheduleBlocksForDate(String dateKey) {
+    return (select(scheduleBlocks)
+          ..where((s) => s.dateKey.equals(dateKey))
+          ..orderBy([
+            (s) => OrderingTerm.asc(s.startAt),
+            (s) => OrderingTerm.desc(s.updatedAt),
+          ]))
+        .get();
+  }
+
+  Future<void> updateScheduleBlockStatus({
+    required String id,
+    required String status,
+    String? dateKey,
+    String? externalCalendarEventId,
+  }) async {
+    await (update(scheduleBlocks)..where((s) => s.id.equals(id))).write(
+      ScheduleBlocksCompanion(
+        status: Value(status),
+        dateKey: dateKey != null ? Value(dateKey) : const Value.absent(),
+        externalCalendarEventId: externalCalendarEventId != null
+            ? Value(externalCalendarEventId)
+            : const Value.absent(),
+        updatedAt: Value(DateTime.now()),
+      ),
+    );
+  }
+
+  Future<void> deleteScheduleBlock(String id) async {
+    await (delete(scheduleBlocks)..where((s) => s.id.equals(id))).go();
   }
 
   // ── Note Styles ────────────────────────────────────────────────────────────
@@ -402,11 +1030,36 @@ class AppDatabase extends _$AppDatabase {
               ..addColumns([noteStyles.id.count()]))
             .map((row) => row.read(noteStyles.id.count()) ?? 0)
             .getSingle();
+    final factCount =
+        await (selectOnly(userFacts)
+              ..where(userFacts.status.equals('active'))
+              ..addColumns([userFacts.id.count()]))
+            .map((row) => row.read(userFacts.id.count()) ?? 0)
+            .getSingle();
+    final epCount =
+        await (selectOnly(episodicMemories)
+              ..addColumns([episodicMemories.id.count()]))
+            .map((row) => row.read(episodicMemories.id.count()) ?? 0)
+            .getSingle();
+    final momentCount =
+        await (selectOnly(scrapbookMoments)
+              ..addColumns([scrapbookMoments.id.count()]))
+            .map((row) => row.read(scrapbookMoments.id.count()) ?? 0)
+            .getSingle();
+    final schedCount =
+        await (selectOnly(scheduleBlocks)
+              ..addColumns([scheduleBlocks.id.count()]))
+            .map((row) => row.read(scheduleBlocks.id.count()) ?? 0)
+            .getSingle();
     return StorageStats(
       conversationCount: convCount,
       messageCount: msgCount,
       noteCount: noteCount,
       customStyleCount: customStyleCount,
+      userFactCount: factCount,
+      episodicMemoryCount: epCount,
+      scrapbookMomentCount: momentCount,
+      scheduleBlockCount: schedCount,
     );
   }
 
@@ -415,7 +1068,18 @@ class AppDatabase extends _$AppDatabase {
       await delete(messages).go();
       await delete(conversations).go();
       await delete(dailyNotes).go();
+      await delete(userFacts).go();
+      await delete(episodicMemories).go();
+      await delete(scrapbookMoments).go();
+      await delete(energyLogs).go();
+      await delete(scheduleBlocks).go();
+      await delete(petSoulRevisions).go();
       await (delete(noteStyles)..where((s) => s.isBuiltin.equals(false))).go();
+      try {
+        await customStatement('DELETE FROM episodic_memories_fts');
+      } catch (_) {
+        // Ignore if FTS5 table is unavailable.
+      }
     });
   }
 }

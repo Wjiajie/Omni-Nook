@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -877,18 +880,24 @@ class _CuteFlipDiarySheet extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
 
-                  // Scrollable ruled handwriting body (exact 32px grid alignment!)
+                  // Scrollable ruled handwriting body + Polaroid Scrapbook Moments
                   Expanded(
                     child: SingleChildScrollView(
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: MarkdownNoteView(
-                        markdown: note.contentMarkdown,
-                        inkColor: palette.notebookInk,
-                        mutedColor: palette.notebookInkSecondary,
-                        showRuledLines: true,
-                        minRuledLines: 12,
-                        onToggleCheckbox: onToggleCheckbox,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          _ScrapbookMomentsStrip(dateKey: note.dateKey),
+                          MarkdownNoteView(
+                            markdown: note.contentMarkdown,
+                            inkColor: palette.notebookInk,
+                            mutedColor: palette.notebookInkSecondary,
+                            showRuledLines: true,
+                            minRuledLines: 12,
+                            onToggleCheckbox: onToggleCheckbox,
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1436,6 +1445,127 @@ class _CustomStyleDialogState extends State<_CustomStyleDialog> {
           child: const Text('保存文风'),
         ),
       ],
+    );
+  }
+}
+
+class _ScrapbookMomentsStrip extends ConsumerWidget {
+  const _ScrapbookMomentsStrip({required this.dateKey});
+
+  final String dateKey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final momentsAsync = ref.watch(scrapbookMomentsForDateProvider(dateKey));
+    final moments = momentsAsync.asData?.value ?? const <ScrapbookMoment>[];
+    if (moments.isEmpty) return const SizedBox.shrink();
+
+    final palette = context.nookPalette;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SizedBox(
+        height: 118,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: moments.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 10),
+          itemBuilder: (BuildContext context, int idx) {
+            final moment = moments[idx];
+            Uint8List? imageBytes;
+            if (moment.imageBase64Thumb != null &&
+                moment.imageBase64Thumb!.isNotEmpty) {
+              try {
+                imageBytes = base64Decode(moment.imageBase64Thumb!);
+              } catch (_) {
+                imageBytes = null;
+              }
+            }
+            return Container(
+              width: imageBytes != null ? 164 : 184,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: palette.notebookPaperAlt,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: palette.notebookStampAccent.withValues(alpha: 0.4),
+                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: palette.notebookShadow.withValues(alpha: 0.12),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.notebookBookmarkRed.withValues(
+                            alpha: 0.16,
+                          ),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text(
+                          moment.moodTag,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: palette.notebookStampAccent,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      if (imageBytes != null)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.memory(
+                            imageBytes,
+                            width: 34,
+                            height: 26,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    moment.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: kNotebookHandwritingFont,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: palette.notebookInk,
+                    ),
+                  ),
+                  if (moment.quote.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      '“${moment.quote}”',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.35,
+                        color: palette.notebookInkSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

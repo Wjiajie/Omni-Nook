@@ -23,6 +23,18 @@ class StageNoticeBanner extends StatelessWidget {
         Icons.auto_stories_rounded,
         palette.accentWarm,
       ),
+      StageNoticeType.scrapbookMoment => (
+        Icons.photo_camera_back_rounded,
+        palette.accentWarm,
+      ),
+      StageNoticeType.scheduleProposal => (
+        Icons.battery_charging_full_rounded,
+        palette.accentPrimary,
+      ),
+      StageNoticeType.memoryUpdated => (
+        Icons.psychology_alt_rounded,
+        palette.accentViolet,
+      ),
       StageNoticeType.reconnecting => (
         Icons.wifi_tethering_error_rounded,
         palette.isDark ? const Color(0xFFF3C969) : const Color(0xFFB56E08),

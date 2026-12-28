@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
@@ -604,6 +605,101 @@ class LlmProviderClient {
       text: rawText,
       cacheMetrics: strategy.parseUsageMetrics(decoded),
     );
+  }
+
+  /// Generates an L2-normalized semantic embedding vector via the configured
+  /// provider when supported, returning `null` gracefully offline or on failure
+  /// so Hybrid RAG seamlessly degrades to local SQLite FTS5 BM25 search.
+  Future<List<double>?> embedText({
+    required ProviderProfileConfig config,
+    required String text,
+  }) async {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty || !config.hasLlmCredentials) return null;
+
+    try {
+      final base = _trimSlash(config.llmBaseUrl);
+      if (config.providerId == AiProviderId.google) {
+        final response = await _http
+            .post(
+              Uri.parse('$base/models/text-embedding-004:embedContent'),
+              headers: <String, String>{
+                'Content-Type': 'application/json',
+                'x-goog-api-key': config.apiKey.trim(),
+              },
+              body: jsonEncode(<String, Object?>{
+                'model': 'models/text-embedding-004',
+                'content': <String, Object?>{
+                  'parts': <Map<String, String>>[
+                    <String, String>{'text': cleaned},
+                  ],
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return null;
+        }
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map && decoded['embedding'] is Map) {
+          final values = (decoded['embedding'] as Map)['values'];
+          if (values is List) {
+            return _normalizeEmbedding(values);
+          }
+        }
+        return null;
+      }
+
+      // OpenAI-compatible / Volcengine Ark embeddings endpoint.
+      if (config.providerId == AiProviderId.customOpenAi ||
+          config.providerId == AiProviderId.doubao) {
+        final embedModel = config.providerId == AiProviderId.doubao
+            ? 'doubao-embedding-text-240715'
+            : 'text-embedding-3-small';
+        final response = await _http
+            .post(
+              Uri.parse('$base/embeddings'),
+              headers: <String, String>{
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ${config.apiKey.trim()}',
+              },
+              body: jsonEncode(<String, Object?>{
+                'model': embedModel,
+                'input': cleaned,
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return null;
+        }
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map &&
+            decoded['data'] is List &&
+            (decoded['data'] as List).isNotEmpty) {
+          final first = (decoded['data'] as List).first;
+          if (first is Map && first['embedding'] is List) {
+            return _normalizeEmbedding(first['embedding'] as List<dynamic>);
+          }
+        }
+      }
+    } catch (_) {
+      // Offline or provider without embeddings -> gracefully fall back to FTS5.
+    }
+    return null;
+  }
+
+  List<double>? _normalizeEmbedding(List<dynamic> raw) {
+    if (raw.isEmpty) return null;
+    final vec = <double>[];
+    var sumSq = 0.0;
+    for (final v in raw) {
+      final d = (v as num?)?.toDouble() ?? 0.0;
+      vec.add(d);
+      sumSq += d * d;
+    }
+    if (sumSq <= 1e-12) return null;
+    final invNorm = 1.0 / math.sqrt(sumSq);
+    return vec.map((double x) => x * invNorm).toList(growable: false);
   }
 
   String? _extractErrorMessage(String rawBody) {
