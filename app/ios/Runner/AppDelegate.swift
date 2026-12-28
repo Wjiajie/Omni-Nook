@@ -1,12 +1,15 @@
 import AVFoundation
+import EventKit
 import Flutter
 import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let audioEngine = HardwareAecAudioEngine()
+  private let calendarBridge = NativeCalendarHandler()
   private var methodChannel: FlutterMethodChannel?
   private var eventChannel: FlutterEventChannel?
+  private var calendarChannel: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -79,6 +82,109 @@ import UIKit
     )
     eventChannel = events
     events.setStreamHandler(audioEngine)
+
+    let calChannel = FlutterMethodChannel(
+      name: "com.omninook/native_calendar",
+      binaryMessenger: messenger
+    )
+    calendarChannel = calChannel
+    calChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      self.calendarBridge.handle(call: call, result: result)
+    }
+  }
+}
+
+/// Optional iOS EventKit bridge powering the Energy-Aware Schedule plugin (Plan S1).
+final class NativeCalendarHandler {
+  private let store = EKEventStore()
+
+  func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "hasCalendarPermission":
+      result(isAuthorized())
+    case "requestCalendarPermission":
+      requestAccess(result: result)
+    case "fetchBusySlots":
+      guard isAuthorized(),
+            let args = call.arguments as? [String: Any],
+            let startMs = args["startMs"] as? NSNumber,
+            let endMs = args["endMs"] as? NSNumber else {
+        result([])
+        return
+      }
+      let startDate = Date(timeIntervalSince1970: startMs.doubleValue / 1000.0)
+      let endDate = Date(timeIntervalSince1970: endMs.doubleValue / 1000.0)
+      let predicate = store.predicateForEvents(withStart: startDate, end: endDate, calendars: nil)
+      let events = store.events(matching: predicate)
+      let mapped: [[String: Any]] = events.map { ev in
+        [
+          "id": ev.eventIdentifier ?? "",
+          "title": ev.title ?? "日程",
+          "startMs": Int64(ev.startDate.timeIntervalSince1970 * 1000.0),
+          "endMs": Int64(ev.endDate.timeIntervalSince1970 * 1000.0),
+        ]
+      }
+      result(mapped)
+    case "upsertCalendarEvent":
+      guard isAuthorized(),
+            let args = call.arguments as? [String: Any],
+            let title = args["title"] as? String,
+            let startMs = args["startMs"] as? NSNumber,
+            let endMs = args["endMs"] as? NSNumber else {
+        result(nil)
+        return
+      }
+      let existingId = args["eventId"] as? String
+      let event: EKEvent =
+        (existingId != nil ? store.event(withIdentifier: existingId!) : nil) ?? EKEvent(eventStore: store)
+      event.title = title
+      event.notes = args["notes"] as? String
+      event.startDate = Date(timeIntervalSince1970: startMs.doubleValue / 1000.0)
+      event.endDate = Date(timeIntervalSince1970: endMs.doubleValue / 1000.0)
+      if event.calendar == nil {
+        event.calendar = store.defaultCalendarForNewEvents
+      }
+      do {
+        try store.save(event, span: .thisEvent)
+        result(event.eventIdentifier)
+      } catch {
+        result(nil)
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func isAuthorized() -> Bool {
+    let status = EKEventStore.authorizationStatus(for: .event)
+    if #available(iOS 17.0, *) {
+      return status == .fullAccess || status == .authorized
+    }
+    return status == .authorized
+  }
+
+  private func requestAccess(result: @escaping FlutterResult) {
+    if isAuthorized() {
+      result(true)
+      return
+    }
+    if #available(iOS 17.0, *) {
+      store.requestFullAccessToEvents { granted, _ in
+        DispatchQueue.main.async {
+          result(granted)
+        }
+      }
+    } else {
+      store.requestAccess(to: .event) { granted, _ in
+        DispatchQueue.main.async {
+          result(granted)
+        }
+      }
+    }
   }
 }
 

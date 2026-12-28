@@ -30,6 +30,10 @@
 	<string>Omni-Nook 需要使用麦克风进行全双工实时语音对话与随时打断交互。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Omni-Nook 仅在你主动点击开启摄像头时采样画面，用于与虚拟形象边看边聊。</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>开启「能量自适应日程」的系统日历同步后，Omni-Nook 将读取当日忙闲并写入你确认的时间块。</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>开启「能量自适应日程」的系统日历同步后，Omni-Nook 将读取当日忙闲并写入你确认的时间块。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

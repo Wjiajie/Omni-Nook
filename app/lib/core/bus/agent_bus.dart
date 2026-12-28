@@ -71,6 +71,13 @@ abstract final class BusTopics {
   static const String sessionReconnecting = 'session.reconnecting';
   static const String sessionConnected = 'session.connected';
   static const String toolCallRequested = 'tool.call.requested';
+  static const String pluginStateChanged = 'plugin.state.changed';
+  static const String memoryUpdated = 'plugin.memory.updated';
+  static const String petSoulUpdated = 'plugin.memory.pet_soul_updated';
+  static const String scrapbookMomentCaptured = 'plugin.scrapbook.moment';
+  static const String scheduleProposed = 'plugin.schedule.proposed';
+  static const String scheduleUpdated = 'plugin.schedule.updated';
+  static const String presenceAutoDisconnected = 'presence.auto_disconnected';
 }
 
 /// Asynchronous event bus decoupling millisecond voice/animation loop from

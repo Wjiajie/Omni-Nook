@@ -49,6 +49,7 @@ class DoubaoRealtimeSessionEngine implements RealtimeSessionClient {
 
   ProviderProfileConfig? _lastConfig;
   StructuredPromptPayload? _lastPrompt;
+  List<O5ToolDefinition> _lastTools = const <O5ToolDefinition>[];
   String _sessionId = '';
   bool _manualDisconnect = false;
   bool _sessionReady = false;
@@ -82,6 +83,7 @@ class DoubaoRealtimeSessionEngine implements RealtimeSessionClient {
     _manualDisconnect = false;
     _lastConfig = config;
     _lastPrompt = prompt;
+    _lastTools = tools;
     _reconnectAttempts = 0;
     await _openSocket();
   }
@@ -155,6 +157,10 @@ class DoubaoRealtimeSessionEngine implements RealtimeSessionClient {
         ? config.realtimeVoice.trim()
         : AiProviderRegistry.doubao.defaultRealtimeVoice;
     final systemRole = prompt.toCombinedSystemInstructions();
+    final toolHint = _lastTools.isEmpty
+        ? ''
+        : '\n\n可用插件能力（后端协处理器会在需要时自动执行，请自然口头回应即可）：'
+              '${_lastTools.map((O5ToolDefinition t) => t.name).join("、")}';
 
     final payload = <String, Object?>{
       'asr': <String, Object?>{
@@ -174,7 +180,7 @@ class DoubaoRealtimeSessionEngine implements RealtimeSessionClient {
       },
       'dialog': <String, Object?>{
         'bot_name': 'Omni-Nook',
-        'system_role': systemRole,
+        'system_role': '$systemRole$toolHint',
         'speaking_style': '语气温暖自然、像朋友打电话一样简短口语回应。',
         'dialog_id': _uuid.v4(),
         'extra': <String, Object?>{

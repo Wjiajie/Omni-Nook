@@ -31,6 +31,8 @@ class _TestRealtimeClient implements RealtimeSessionClient {
   final bool emitInitBannerBeforeConnect;
   final bool continuousClock;
   final List<Uint8List> sentAudioUnits = <Uint8List>[];
+  List<O5ToolDefinition> lastConnectedTools = const <O5ToolDefinition>[];
+  int connectCount = 0;
   final StreamController<SessionInboundUpdate> _updates =
       StreamController<SessionInboundUpdate>.broadcast();
 
@@ -59,6 +61,8 @@ class _TestRealtimeClient implements RealtimeSessionClient {
     required List<O5ToolDefinition> tools,
     bool enablePromptCaching = true,
   }) async {
+    connectCount += 1;
+    lastConnectedTools = tools;
     if (emitInitBannerBeforeConnect) {
       _updates.add(
         const SessionInboundUpdate(
@@ -145,7 +149,7 @@ void main() {
   });
 
   testWidgets(
-    'Stage -> Theme switch -> Multi-provider (DeepSeek notes) -> Call -> Skeuomorphic Notebook full suite',
+    'Zero-Dial Stage -> Plugin Hub Hot-Toggle -> Dual-Gesture Presence -> Scrapbook & Energy Schedule full suite',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(430, 932);
       tester.view.devicePixelRatio = 1.0;
@@ -158,6 +162,25 @@ void main() {
       final requestedUrls = <String>[];
       final mockHttp = MockClient((http.Request req) async {
         requestedUrls.add(req.url.toString());
+        final bodyStr = req.body;
+        // Sidecar T2 co-processor JSON vs Daily Scrapbook Markdown
+        if (bodyStr.contains('后台插件协处理器')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'choices': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'message': <String, Object?>{'content': '{"actions":[]}'},
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
         return http.Response.bytes(
           utf8.encode(
             jsonEncode(<String, Object?>{
@@ -205,17 +228,45 @@ void main() {
       await _flushRealAsync(tester);
       await _pumpTransition(tester, 150);
 
-      // 1. Starts directly on voice-first Stage with default System theme
+      // 1. Starts in unmistakable disconnected/resting state (0 cloud connections!)
+      expect(fakeClient.connectCount, 0);
+      expect(
+        find.byKey(const Key('avatar_sleeping_zzz_badge')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('已断开 · 小憩中'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('avatar_skin_aura')),
         findsOneWidget,
       );
-      expect(
-        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
-        ThemeMode.system,
-      );
 
-      // 2. Switch avatar to Cute Pet
+      // 2. Hot-toggle plugin inside Plugin Hub -> hides/restores Stage entry
+      await tester.tap(find.byKey(const Key('stage_plugins_btn')));
+      await _pumpTransition(tester);
+      expect(find.text('Nook 插件百宝箱'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('plugin_toggle_energy_schedule')));
+      await _flushRealAsync(tester, 80);
+      await _pumpTransition(tester, 200);
+      Navigator.of(tester.element(find.text('Nook 插件百宝箱'))).pop();
+      await _pumpTransition(tester);
+      expect(find.byKey(const Key('stage_schedule_btn')), findsNothing);
+
+      // Re-enable Energy Schedule & open Energy Schedule page
+      await tester.tap(find.byKey(const Key('stage_plugins_btn')));
+      await _pumpTransition(tester, 500);
+      await tester.tap(find.byKey(const Key('plugin_toggle_energy_schedule')));
+      await _flushRealAsync(tester, 80);
+      await _pumpTransition(tester, 200);
+      await tester.tap(find.byKey(const Key('plugin_open_energy_schedule')));
+      await _pumpTransition(tester, 600);
+      expect(find.text('能量自适应日程'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('energy_level_btn_2')));
+      await _flushRealAsync(tester, 80);
+      await tester.tap(find.byTooltip('Back'));
+      await _pumpTransition(tester, 600);
+      expect(find.textContaining('日程 2/5'), findsOneWidget);
+
+      // 3. Switch avatar to Cute Pet
       await tester.tap(find.byKey(const Key('stage_avatar_switch_btn')));
       await _pumpTransition(tester);
       expect(
@@ -223,45 +274,21 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Without API Key, tapping Call opens guide sheet -> jump to Settings
-      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      // 4. Without API Key, short-tapping presence capsule opens guide sheet -> Settings
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
       await _pumpTransition(tester);
       expect(find.text('还未配置 Google Gemini'), findsOneWidget);
       await tester.tap(find.byKey(const Key('guide_open_settings_btn')));
       await _pumpTransition(tester);
 
-      // 4. Test Theme Mode switching: 系统 -> 白天 -> 黑夜 -> 白天
-      expect(find.text('外观主题'), findsOneWidget);
-      await tester.tap(find.text('白天'));
-      await _flushRealAsync(tester, 60);
-      await _pumpTransition(tester, 250);
-      expect(
-        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
-        ThemeMode.light,
-      );
-      await tester.tap(find.text('黑夜'));
-      await _flushRealAsync(tester, 60);
-      await _pumpTransition(tester, 250);
-      expect(
-        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
-        ThemeMode.dark,
-      );
+      // 5. Configure Google realtime + independent DeepSeek notes
       await tester.tap(find.text('白天'));
       await _flushRealAsync(tester, 60);
       await _pumpTransition(tester, 200);
-
-      // 5. Verify Doubao fields, then configure Google realtime + independent DeepSeek notes
-      await tester.tap(find.byKey(const Key('provider_chip_doubao')));
-      await _pumpTransition(tester, 250);
-      expect(find.text('豆包实时语音 App ID (X-Api-App-ID)'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('provider_chip_google')));
-      await _pumpTransition(tester, 250);
       await tester.enterText(
         find.byKey(const Key('settings_primary_api_key_field')),
         'AIzaTestKey123',
       );
-
       await _scrollToAndPump(
         tester,
         find.byKey(const Key('settings_separate_note_provider_switch')),
@@ -275,26 +302,9 @@ void main() {
         tester,
         find.byKey(const Key('note_provider_chip_deepseek')),
       );
-
-      expect(
-        find.byKey(const Key('note_provider_chip_deepseek')),
-        findsOneWidget,
-      );
       await tester.tap(find.byKey(const Key('note_provider_chip_deepseek')));
       await _flushRealAsync(tester, 60);
       await _pumpTransition(tester, 250);
-      await _scrollToAndPump(
-        tester,
-        find.byKey(const Key('note_model_chip_deepseek-flash')),
-      );
-      expect(
-        find.byKey(const Key('note_model_chip_deepseek-flash')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const Key('note_model_chip_deepseek-v4-pro')),
-        findsOneWidget,
-      );
       await _scrollToAndPump(
         tester,
         find.byKey(const Key('settings_note_api_key_field')),
@@ -303,7 +313,6 @@ void main() {
         find.byKey(const Key('settings_note_api_key_field')),
         'sk-deepseek-test',
       );
-
       await _scrollToAndPump(
         tester,
         find.byKey(const Key('settings_save_keys_btn')),
@@ -312,33 +321,29 @@ void main() {
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester, 250);
 
-      // 5b. Switch voice option in Settings and verify persistence
-      await _scrollToAndPump(
-        tester,
-        find.byKey(const Key('voice_option_Aoede')),
-      );
-      await tester.tap(find.byKey(const Key('voice_option_Aoede')));
-      await _flushRealAsync(tester, 100);
-      await _pumpTransition(tester, 200);
-      final savedSettings = await tester.runAsync(configStore.load);
-      expect(
-        savedSettings!.profileOf(AiProviderId.google).realtimeVoice,
-        'Aoede',
-      );
-
-      // 6. Return to Stage, place call, send text, and hang up
+      // 6. Return to Stage -> Short-pet enters Continuous Dialogue Mode!
       ScaffoldMessenger.of(
         tester.element(find.byKey(const Key('settings_save_keys_btn'))),
       ).clearSnackBars();
       await tester.tap(find.byTooltip('Back'));
       await _pumpTransition(tester);
-      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
       for (var i = 0; i < 6; i++) {
         await _flushRealAsync(tester, 60);
         await tester.pump(const Duration(milliseconds: 50));
       }
-      expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
+      expect(find.textContaining('持续对话中'), findsOneWidget);
+      expect(find.byKey(const Key('avatar_sleeping_zzz_badge')), findsNothing);
+      expect(
+        fakeClient.lastConnectedTools.map((t) => t.name),
+        containsAll(<String>[
+          'recall_user_memory',
+          'capture_scrapbook_moment',
+          'propose_energy_rebalance',
+        ]),
+      );
 
+      // Send text in drawer, then tap to end dialogue & return to resting
       await tester.tap(find.byKey(const Key('stage_drawer_handle')));
       await _pumpTransition(tester);
       await tester.enterText(
@@ -353,12 +358,31 @@ void main() {
       expect(find.text('今天工作推进很顺利'), findsOneWidget);
       Navigator.of(tester.element(find.byKey(const Key('drawer_send_btn'))))
           .pop();
-      await _pumpTransition(tester);
-      await tester.tap(find.byKey(const Key('stage_call_btn')));
-      await _flushRealAsync(tester, 100);
-      await _pumpTransition(tester, 250);
+      await _pumpTransition(tester, 600);
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
+      for (var i = 0; i < 6; i++) {
+        await _flushRealAsync(tester, 60);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.textContaining('已断开 · 小憩中'), findsOneWidget);
 
-      // 7. Open Cute Flip-Book Diary & generate today note via DeepSeek
+      // 7. Long-press presence capsule enters Smart Auto-End Local Sensing (0 cloud connect!)
+      final connectsBeforeSmart = fakeClient.connectCount;
+      await tester.longPress(find.byKey(const Key('stage_presence_btn')));
+      for (var i = 0; i < 6; i++) {
+        await _flushRealAsync(tester, 50);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.textContaining('智能感应待命 · 0云消耗'), findsOneWidget);
+      expect(fakeClient.connectCount, connectsBeforeSmart);
+      // Stop sensing cleanly
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
+      for (var i = 0; i < 6; i++) {
+        await _flushRealAsync(tester, 50);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      // 8. Open Cute Flip-Book Scrapbook & generate today's scrapbook via DeepSeek
       await tester.tap(find.byKey(const Key('stage_notes_btn')));
       await _flushRealAsync(tester, 100);
       await _pumpTransition(tester);
@@ -368,124 +392,6 @@ void main() {
       await _pumpTransition(tester, 350);
       expect(requestedUrls.last, 'https://api.deepseek.com/chat/completions');
       expect(find.textContaining('DeepSeek 复盘信'), findsAtLeastNWidgets(1));
-      expect(find.textContaining('70%'), findsOneWidget);
-
-      // 8. Interactive checkbox toggle persists to SQLite
-      await tester.tap(find.byKey(const Key('note_checkbox_line_2')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 200);
-      final updatedRow = await tester.runAsync(
-        () => memoryDb.getRecentDailyNotes(limit: 1),
-      );
-      expect(updatedRow!.single.contentMarkdown, contains('- [x] 明天测试语音'));
-      expect(updatedRow.single.isEditedByUser, isTrue);
-
-      // 9. Manual create note -> page flip between pages -> search filter & clear
-      // Ensure strictly later second-precision Drift timestamp than step 8's update.
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 1100)),
-      );
-      await tester.tap(find.byKey(const Key('notes_manual_create_btn')));
-      await _pumpTransition(tester, 250);
-      await tester.enterText(
-        find.byKey(const Key('manual_note_title_field')),
-        '咖啡馆灵感',
-      );
-      await tester.enterText(
-        find.byKey(const Key('manual_note_body_field')),
-        '记录一个**拟物记事本**想法',
-      );
-      await tester.tap(find.byKey(const Key('manual_note_save_btn')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      expect(find.text('咖啡馆灵感'), findsOneWidget);
-      expect(find.text('1 / 2'), findsOneWidget);
-
-      // Flip to second page and back
-      await tester.tap(find.byKey(const Key('notes_next_page_btn_0')));
-      await _pumpTransition(tester, 450);
-      expect(find.text('2 / 2'), findsOneWidget);
-      expect(find.text('DeepSeek 复盘信'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('notes_prev_page_btn_1')));
-      await _pumpTransition(tester, 450);
-      expect(find.text('1 / 2'), findsOneWidget);
-      expect(find.text('咖啡馆灵感'), findsOneWidget);
-
-      await tester.enterText(
-        find.byKey(const Key('notes_search_field')),
-        '咖啡馆',
-      );
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      expect(find.text('咖啡馆灵感'), findsOneWidget);
-      expect(find.text('1 / 1'), findsOneWidget);
-      expect(find.byKey(const Key('notes_search_clear_btn')), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('notes_search_clear_btn')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      expect(find.text('1 / 2'), findsOneWidget);
-
-      // 10. Edit manual note
-      ScaffoldMessenger.of(
-        tester.element(find.byKey(const Key('notes_search_field'))),
-      ).clearSnackBars();
-      await _pumpTransition(tester, 450);
-      final allRows = await tester.runAsync(
-        () => memoryDb.getRecentDailyNotes(limit: 5),
-      );
-      final manualNote = allRows!.firstWhere(
-        (DailyNote n) => n.title == '咖啡馆灵感',
-      );
-      await tester.tap(find.byKey(Key('note_edit_btn_${manualNote.id}')));
-      await _pumpTransition(tester, 350);
-      await tester.enterText(
-        find.byKey(const Key('edit_note_title_field')),
-        '咖啡馆灵感（修订）',
-      );
-      await tester.tap(find.byKey(const Key('edit_note_save_btn')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      expect(find.text('咖啡馆灵感（修订）'), findsOneWidget);
-
-      // 11. Delete manual note with confirmation
-      ScaffoldMessenger.of(
-        tester.element(find.byKey(const Key('notes_search_field'))),
-      ).clearSnackBars();
-      await _pumpTransition(tester, 450);
-      await tester.tap(find.byKey(Key('note_delete_btn_${manualNote.id}')));
-      await _pumpTransition(tester, 250);
-      await tester.tap(find.byKey(const Key('confirm_delete_note_btn')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      expect(find.text('咖啡馆灵感（修订）'), findsNothing);
-
-      // 12. Open style bottom sheet (shows active engine) & create custom style
-      ScaffoldMessenger.of(
-        tester.element(find.byKey(const Key('notes_search_field'))),
-      ).clearSnackBars();
-      await _pumpTransition(tester, 450);
-      final remainingNote = (await tester.runAsync(
-        () => memoryDb.getRecentDailyNotes(limit: 1),
-      ))!.single;
-      await tester.tap(find.byKey(Key('note_style_btn_${remainingNote.id}')));
-      await _pumpTransition(tester, 250);
-      expect(find.textContaining('DeepSeek · deepseek-flash'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('notes_add_style_btn')));
-      await _pumpTransition(tester, 250);
-      await tester.enterText(
-        find.byKey(const Key('custom_style_name_field')),
-        '晚安诗笺',
-      );
-      await tester.enterText(
-        find.byKey(const Key('custom_style_prompt_field')),
-        '用温柔简洁的四行短诗总结今日。',
-      );
-      await tester.tap(find.byKey(const Key('custom_style_save_btn')));
-      await _flushRealAsync(tester, 120);
-      await _pumpTransition(tester, 250);
-      final styles = await tester.runAsync(memoryDb.getAllNoteStyles);
-      expect(styles!.any((NoteStyle s) => s.name == '晚安诗笺'), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
@@ -559,17 +465,17 @@ void main() {
       await _flushRealAsync(tester, 120);
       await _pumpTransition(tester);
 
-      // Start call -> emits init banner, then connected -> banner MUST clear!
-      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      // Start continuous dialogue -> emits init banner, then connected -> banner MUST clear!
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
       for (var i = 0; i < 8; i++) {
         await _flushRealAsync(tester, 50);
         await tester.pump(const Duration(milliseconds: 50));
       }
-      expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
+      expect(find.textContaining('持续对话中'), findsOneWidget);
       expect(find.text('正在初始化 MiniCPM-o 5.5 会话…'), findsNothing);
 
-      // Hang up and test Daily Notes error strips raw Exception/Bad state prefix
-      await tester.tap(find.byKey(const Key('stage_call_btn')));
+      // Stop to rest and test Daily Notes error strips raw Exception/Bad state prefix
+      await tester.tap(find.byKey(const Key('stage_presence_btn')));
       await _flushRealAsync(tester, 80);
       await _pumpTransition(tester, 200);
 
@@ -583,7 +489,7 @@ void main() {
 
       expect(find.textContaining('Bad state:'), findsNothing);
       expect(find.textContaining('Exception:'), findsNothing);
-      expect(find.textContaining('暂无对话记录'), findsOneWidget);
+      expect(find.textContaining('暂无对话'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));

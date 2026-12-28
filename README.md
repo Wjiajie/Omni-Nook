@@ -1,8 +1,8 @@
 # Omni-Nook
 
-**Omni-Nook** 是一款面向 **iOS 与 Android** 的**语音优先（Voice-First）全双工 AI 陪伴与效率助手 APP**。
+**Omni-Nook** 是一款面向 **iOS 与 Android** 的**语音优先（Voice-First）全双工 AI 陪伴与生活副驾 APP**。
 
-用户打开应用即可像打电话一样与可切换的虚拟形象（**抽象流动光晕** / **可爱小动物**）自然交谈，支持随时打断与摄像头视觉感知；每天对话结束后，虚拟形象会按用户偏好的文风沉淀一份专属的**每日对话笔记**。
+用户打开应用无需传统“拨号/挂断”电话操作，通过**短摸头（持续自由对话）**或**长按持续摸头（智能感应 · 评估输入结束后自动断开省流）**即可与虚拟形象（**抽象流动光晕** / **可爱小动物**）自然交流；借助**可插拔的 `NookPlugin` Agent 插件微内核**，用户可自由启停**双模记忆与宠物灵魂（`PET_SOUL.md` + SQLite 混合检索 RAG）**、**图文声立体手帐**与**能量自适应日程（支持系统日历可选同步）**，由虚拟宠物在对话中自主感知与调用。
 
 ---
 
@@ -10,25 +10,25 @@
 
 ```mermaid
 flowchart LR
-    subgraph P1["Phase 1: 初版 MVP (当前范围)"]
-        A1["全双工语音/电话对话 (文字为辅)"]
-        A2["双虚拟形象切换 (Shader光晕 / Rive小动物)"]
-        A3["摄像头按需视觉感知"]
-        A4["云端大模型每日自定义风格笔记"]
-        A5["本地 SQLite 数据存储 + 设置页"]
+    subgraph P15["Phase 1.5: 免拨号在场与插件微内核 (当前版本)"]
+        A1["双手势免拨号在场交互 (短摸持续 / 长按智能自动断连省流)"]
+        A2["NookPlugin 微内核 (Providers / Tools / Evaluators / UI)"]
+        A3["Plugin 0: 双模记忆与宠物灵魂 (PET_SOUL.md + FTS5/Vector RRF)"]
+        A4["Plugin 1: 图文声立体手帐 (1fps 拍立得抓拍 + 拟物翻页本)"]
+        A5["Plugin 2: 能量自适应日程 (电量重排卡片 + 系统日历桥接)"]
     end
 
-    subgraph P2["Phase 2: 进阶扩展 (后续演进)"]
-        B1["电脑端 ACP Bridge 接入本地 Coding Agent"]
-        B2["多传感器环境上下文融合"]
-        B3["LiveKit / WebRTC 弱网通话网关升级"]
+    subgraph P2["Phase 2-3: 场景扩展与实体化 (后续演进)"]
+        B1["户外静默随行插件 + 跨维度周报洞见"]
+        B2["桌搭半实体验证 + 开源共创盒内测"]
+        B3["NFC 灵魂注入实体陪伴玩具 (双端记忆同步)"]
     end
 
-    P1 --> P2
+    P15 --> P2
 ```
 
-- **技术基线**：Flutter 跨平台 + 移动端原生硬件回声消除（AEC）+ WebSocket（`semantic-v5`）无自建后端直连 **MiniCPM-o 5.5 API** + `Drift` (SQLite) 本地存储。
-- **架构渊源**：交互策略参考 OpenBMB **DuFlex** 范式，客户端前后台解耦参考 **CPM-o Desktop** 的 `AgentBus` 双循环思想。
+- **技术基线**：Flutter 跨平台 + 移动端原生硬件回声消除（AEC）+ 原生系统日历桥接（iOS EventKit / Android Calendar）+ 多服务商实时语音（Gemini Live / 豆包 V3 / MiniCPM-o 5.5）+ `Drift` (SQLite + FTS5) 本地混合检索存储。
+- **架构渊源**：交互策略参考 OpenBMB **DuFlex** 范式，前后台双循环解耦参考 **CPM-o Desktop** 的 `AgentBus`，可插拔 Agent 插件与记忆模型融合 **elizaOS / OpenClaw / MCP / Mem0** 核心思想。
 
 ---
 
@@ -64,6 +64,7 @@ flowchart LR
 | 03 | [UI & UX 设计规范文档](./docs/03-ui-ux-design.md) | “去聊天框化”设计原则、三页信息架构、双虚拟形象 6 种状态映射与异常体验 | UI / UX / 动效设计 / 前端 |
 | 04 | [DuFlex 核心思路落地指南](./docs/04-duflex-reference-guide.md) | 如何将 DuFlex 的“怎么看、怎么听说、怎么行动呈现”转化为移动端工程策略 | 产品 / 客户端开发 |
 | 05 | [CPM-o Desktop 借鉴与裁剪指南](./docs/05-cpm-o-desktop-reference-guide.md) | 对照 `CPM-o Desktop` 真实源码模块，明确移动端“该借鉴什么、该舍弃什么” | 客户端 / 协议开发 |
+| 06 | [产品差异化战略、插件化架构与软硬一体路线图](./docs/06-product-strategy-and-plugin-roadmap.md) | 智能语音调研结论、竞品拆解、免拨号在场控费机制、`NookPlugin` 微内核与实体化分期路线 | 产品 / 架构 / 全员 |
 
 ---
 

@@ -122,8 +122,9 @@ class DailyNoteGenerator implements BackgroundTaskWorker {
     }
 
     final dayMessages = await _db.getMessagesForDate(dateKey);
-    if (dayMessages.isEmpty) {
-      throw StateError('$dateKey 暂无对话记录，先在舞台主页开启真实语音通话后再来整理笔记吧。');
+    final dayMoments = await _db.getScrapbookMomentsForDate(dateKey);
+    if (dayMessages.isEmpty && dayMoments.isEmpty) {
+      throw StateError('$dateKey 暂无对话或手帐素材，先和虚拟伙伴聊几句后再来整理手帐吧。');
     }
 
     _bus.publish(
@@ -153,9 +154,17 @@ class DailyNoteGenerator implements BackgroundTaskWorker {
           })
           .join('\n');
 
+      final momentsSection = dayMoments.isEmpty
+          ? ''
+          : '\n\n当日抓拍的立体手帐瞬间素材：\n${dayMoments.map((ScrapbookMoment m) {
+              final photo = m.imageBase64Thumb != null ? ' [附拍立得画面]' : '';
+              final quote = m.quote.isNotEmpty ? ' · 金句：“${m.quote}”' : '';
+              return '- [${m.moodTag}]$photo ${m.caption}$quote';
+            }).join('\n')}';
+
       final prompt = StructuredPromptPayload(
         staticPrefix: _staticNoteSystemPrefix,
-        semiStaticContext: '当日对话流水（按时间正序）：\n$transcriptLines',
+        semiStaticContext: '当日对话流水（按时间正序）：\n$transcriptLines$momentsSection',
         dynamicSuffix:
             '日期：$dateKey\n'
             '陪伴形象：${avatarType.displayName}\n'

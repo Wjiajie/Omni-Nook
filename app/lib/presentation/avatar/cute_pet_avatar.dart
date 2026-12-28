@@ -304,7 +304,9 @@ class _ProceduralPetPainter extends CustomPainter {
         state == AvatarVisualState.listening ||
             state == AvatarVisualState.interrupted
         ? -0.14
-        : (snapshot.isReconnecting ? 0.25 : 0.0);
+        : (snapshot.isReconnecting
+              ? 0.25
+              : (snapshot.isRestingDisconnected ? 0.15 : 0.0));
 
     _drawEar(canvas, unit, isLeft: true, perkAngle: earPerk);
     _drawEar(canvas, unit, isLeft: false, perkAngle: -earPerk);
@@ -365,7 +367,7 @@ class _ProceduralPetPainter extends CustomPainter {
       blushPaint,
     );
 
-    // Eyes (periodic natural blink, sleepy on reconnect, happy arcs on tap, attentive on listen)
+    // Eyes (sleepy/closed when resting or reconnecting, happy arcs on tap, bright awake when live)
     final blinkCycle = time % 4.2;
     final isBlinking = blinkCycle > 4.02;
     _drawEyes(
@@ -373,7 +375,7 @@ class _ProceduralPetPainter extends CustomPainter {
       unit,
       isBlinking: isBlinking,
       isHappy: happyBounce > 0.2,
-      isSleepy: snapshot.isReconnecting,
+      isSleepy: snapshot.isReconnecting || snapshot.isRestingDisconnected,
       isSurprised: state == AvatarVisualState.interrupted,
     );
 
