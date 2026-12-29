@@ -171,10 +171,6 @@ jobs:
           else
             TAG="latest"
             TITLE="Omni-Nook Latest (${SHORT_SHA})"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f latest "${GITHUB_SHA}"
-            git push -f origin refs/tags/latest
           fi
 
           NOTES=$(printf '%s\n' \
@@ -187,6 +183,18 @@ jobs:
             "- **Android**：下载 \`Omni-Nook-android-release.apk\` 后直接安装（若首次侧载需允许“安装未知应用”）。" \
             "- **iOS**：\`Omni-Nook-ios-unsigned.ipa\` 为无签名 Release 包，请通过 Sideloadly / AltStore / TrollStore 等自签工具签名后安装。" \
             "- **校验**：可使用 \`SHA256SUMS.txt\` 校验下载文件完整性。")
+
+          if [[ "${TAG}" == "latest" ]] && gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release delete "${TAG}" --yes --repo "${GITHUB_REPOSITORY}"
+            sleep 2
+          fi
+
+          if [[ "${TAG}" == "latest" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin refs/tags/latest
+          fi
 
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
